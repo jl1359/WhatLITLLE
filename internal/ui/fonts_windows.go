@@ -29,9 +29,7 @@ func buildSystemShaper() *text.Shaper {
 	}
 	specs := []fontSpec{
 		{"segoeui.ttf", font.Normal},
-		{"seguisb.ttf", font.SemiBold},
 		{"segoeuib.ttf", font.Bold},
-		{"seguiemj.ttf", font.Normal},
 		{"seguisym.ttf", font.Normal},
 	}
 
@@ -52,8 +50,9 @@ func buildSystemShaper() *text.Shaper {
 		}
 	}
 
-	// Respaldo con la fuente integrada de Go por si falta alguna fuente del sistema
-	faces = append(faces, gofont.Collection()...)
+	if len(faces) == 0 {
+		faces = gofont.Collection()
+	}
 	return text.NewShaper(text.WithCollection(faces))
 }
 
