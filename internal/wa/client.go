@@ -20,6 +20,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
@@ -284,7 +285,15 @@ func (m *Manager) handleEvent(rawEvt any) {
 			}()
 		}
 		m.setStatus(Status{State: "connected", Phone: phone, PushName: pushName, SelfJID: selfJID})
-		go m.syncContactsAndGroups()
+		go m.SyncContactsAndGroups(false)
+
+	case *events.AppStateSyncComplete:
+		if evt.Name == appstate.WAPatchCriticalUnblockLow || evt.Name == appstate.WAPatchCriticalBlock {
+			go m.SyncContactsAndGroups(false)
+		}
+
+	case *events.OfflineSyncCompleted:
+		go m.SyncContactsAndGroups(false)
 
 	case *events.Disconnected:
 		m.setStatus(Status{State: "connecting"})
@@ -294,7 +303,8 @@ func (m *Manager) handleEvent(rawEvt any) {
 
 	case *events.PushName:
 		if evt.NewPushName != "" {
-			m.db.UpsertContact(evt.JID.ToNonAD().String(), "", evt.NewPushName)
+			canon := m.resolveCanonicalJID(context.Background(), evt.JID)
+			m.db.UpsertContact(canon.String(), "", evt.NewPushName)
 			m.emit("chats_updated", nil)
 		}
 
@@ -304,12 +314,44 @@ func (m *Manager) handleEvent(rawEvt any) {
 			if name == "" {
 				name = evt.Action.GetFirstName()
 			}
-			m.db.UpsertContact(evt.JID.ToNonAD().String(), name, "")
+			pnStr := evt.Action.GetPnJID()
+			lidStr := evt.Action.GetLidJID()
+			baseJID := evt.JID.ToNonAD()
+
+			var pnJID, lidJID types.JID
+			if pnStr != "" {
+				if parsed, err := types.ParseJID(pnStr); err == nil {
+					pnJID = parsed.ToNonAD()
+				}
+			}
+			if lidStr != "" {
+				if parsed, err := types.ParseJID(lidStr); err == nil {
+					lidJID = parsed.ToNonAD()
+				}
+			}
+			if pnJID.IsEmpty() && baseJID.Server == types.DefaultUserServer {
+				pnJID = baseJID
+			}
+			if lidJID.IsEmpty() && baseJID.Server == types.HiddenUserServer {
+				lidJID = baseJID
+			}
+
+			if !pnJID.IsEmpty() && !lidJID.IsEmpty() {
+				m.storeLIDMapping(context.Background(), lidJID, pnJID)
+				_ = m.db.MergeChatJID(lidJID.String(), pnJID.String())
+			}
+
+			if !pnJID.IsEmpty() {
+				m.db.UpsertContact(pnJID.String(), name, "")
+			} else {
+				canon := m.resolveCanonicalJID(context.Background(), baseJID)
+				m.db.UpsertContact(canon.String(), name, "")
+			}
 			m.emit("chats_updated", nil)
 		}
 
 	case *events.Receipt:
-		chatJID := evt.Chat.ToNonAD().String()
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.Chat).String()
 		var status string
 		switch evt.Type {
 		case types.ReceiptTypeRead, types.ReceiptTypeReadSelf, types.ReceiptTypePlayed, types.ReceiptTypePlayedSelf:
@@ -331,8 +373,9 @@ func (m *Manager) handleEvent(rawEvt any) {
 		}
 
 	case *events.ChatPresence:
-		chatJID := evt.Chat.ToNonAD().String()
-		senderName := m.db.GetContactName(evt.Sender.ToNonAD().String())
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.Chat).String()
+		senderCanon := m.resolveCanonicalJID(context.Background(), evt.Sender).String()
+		senderName := m.db.GetContactName(senderCanon)
 		m.emit("presence", map[string]any{
 			"chat_jid":    chatJID,
 			"sender_name": senderName,
@@ -348,8 +391,38 @@ func (m *Manager) handleEvent(rawEvt any) {
 	}
 }
 
-func (m *Manager) syncContactsAndGroups() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func (m *Manager) storeLIDMapping(ctx context.Context, lid, pn types.JID) {
+	if lid.IsEmpty() || pn.IsEmpty() || lid.Server != types.HiddenUserServer || pn.Server != types.DefaultUserServer {
+		return
+	}
+	m.mu.RLock()
+	cli := m.client
+	m.mu.RUnlock()
+	if cli != nil && cli.Store != nil && cli.Store.LIDs != nil {
+		_ = cli.Store.LIDs.PutLIDMapping(ctx, lid.ToNonAD(), pn.ToNonAD())
+	}
+}
+
+// resolveCanonicalJID convierte un JID privado (@lid) a su numero real (@s.whatsapp.net) si existe mapeo.
+func (m *Manager) resolveCanonicalJID(ctx context.Context, jid types.JID) types.JID {
+	jid = jid.ToNonAD()
+	if jid.Server != types.HiddenUserServer {
+		return jid
+	}
+	m.mu.RLock()
+	cli := m.client
+	m.mu.RUnlock()
+	if cli != nil && cli.Store != nil && cli.Store.LIDs != nil {
+		if pn, err := cli.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+			return pn.ToNonAD()
+		}
+	}
+	return jid
+}
+
+// SyncContactsAndGroups sincroniza la agenda de contactos de WhatsApp, los grupos y migra chats @lid a numeros completos.
+func (m *Manager) SyncContactsAndGroups(forceAppState bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
 	m.mu.RLock()
@@ -359,8 +432,19 @@ func (m *Manager) syncContactsAndGroups() {
 		return
 	}
 
-	if contacts, err := cli.Store.Contacts.GetAllContacts(ctx); err == nil {
-		for jid, info := range contacts {
+	// Limpia cualquier numero enmascarado guardado previamente
+	m.db.CleanRedactedNames()
+
+	// Pide la lista de contactos de WhatsApp si se solicito manualmente o si aun esta vacia
+	contacts, err := cli.Store.Contacts.GetAllContacts(ctx)
+	if forceAppState || err != nil || len(contacts) == 0 {
+		_ = cli.FetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, false, false)
+		contacts, err = cli.Store.Contacts.GetAllContacts(ctx)
+	}
+
+	if err == nil {
+		for rawJID, info := range contacts {
+			jid := rawJID.ToNonAD()
 			name := info.FullName
 			if name == "" {
 				name = info.FirstName
@@ -368,7 +452,27 @@ func (m *Manager) syncContactsAndGroups() {
 			if name == "" {
 				name = info.BusinessName
 			}
-			m.db.UpsertContact(jid.ToNonAD().String(), name, info.PushName)
+			canon := m.resolveCanonicalJID(ctx, jid)
+			if jid.Server == types.HiddenUserServer && canon.Server == types.DefaultUserServer {
+				_ = m.db.MergeChatJID(jid.String(), canon.String())
+			} else if jid.Server == types.DefaultUserServer && cli.Store.LIDs != nil {
+				if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+					_ = m.db.MergeChatJID(lid.ToNonAD().String(), jid.String())
+				}
+			}
+			m.db.UpsertContact(canon.String(), name, info.PushName)
+		}
+	}
+
+	// Migra cualquier chat que siga guardado bajo @lid si ya conocemos su numero real
+	if lidChats, err := m.db.ListLIDChatJIDs(); err == nil {
+		for _, lidStr := range lidChats {
+			if parsed, err := types.ParseJID(lidStr); err == nil {
+				canon := m.resolveCanonicalJID(ctx, parsed)
+				if canon.Server == types.DefaultUserServer {
+					_ = m.db.MergeChatJID(lidStr, canon.String())
+				}
+			}
 		}
 	}
 
@@ -394,14 +498,37 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 		return
 	}
 
+	ctx := context.Background()
+
+	// 1. Guarda primero todos los mapeos de LID <-> numero de telefono enviados por WhatsApp
+	for _, mapping := range evt.Data.GetPhoneNumberToLidMappings() {
+		if mapping == nil {
+			continue
+		}
+		pnStr := mapping.GetPnJID()
+		lidStr := mapping.GetLidJID()
+		if pnStr == "" || lidStr == "" {
+			continue
+		}
+		pnJID, err1 := types.ParseJID(pnStr)
+		lidJID, err2 := types.ParseJID(lidStr)
+		if err1 == nil && err2 == nil {
+			m.storeLIDMapping(ctx, lidJID, pnJID)
+			_ = m.db.MergeChatJID(lidJID.ToNonAD().String(), pnJID.ToNonAD().String())
+		}
+	}
+
+	// 2. Guarda los push names resolviendo cualquier @lid a su numero real
 	for _, pn := range evt.Data.GetPushnames() {
 		if pn.GetID() != "" && pn.GetPushname() != "" {
 			if jid, err := types.ParseJID(pn.GetID()); err == nil {
-				m.db.UpsertContact(jid.ToNonAD().String(), "", pn.GetPushname())
+				canon := m.resolveCanonicalJID(ctx, jid)
+				m.db.UpsertContact(canon.String(), "", pn.GetPushname())
 			}
 		}
 	}
 
+	// 3. Procesa las conversaciones usando siempre el numero real (PnJID) cuando existe
 	for _, conv := range evt.Data.GetConversations() {
 		rawID := conv.GetID()
 		if rawID == "" || rawID == "status@broadcast" || strings.HasSuffix(rawID, "@broadcast") || strings.HasSuffix(rawID, "@newsletter") {
@@ -412,9 +539,39 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 			continue
 		}
 		chatJID = chatJID.ToNonAD()
+
+		// Si la conversacion trae PnJID y LidJID, registra el mapeo y prioriza el numero real
+		var pnJID, lidJID types.JID
+		if s := conv.GetPnJID(); s != "" {
+			if parsed, err := types.ParseJID(s); err == nil {
+				pnJID = parsed.ToNonAD()
+			}
+		}
+		if s := conv.GetLidJID(); s != "" {
+			if parsed, err := types.ParseJID(s); err == nil {
+				lidJID = parsed.ToNonAD()
+			}
+		}
+		if !pnJID.IsEmpty() && !lidJID.IsEmpty() {
+			m.storeLIDMapping(ctx, lidJID, pnJID)
+			_ = m.db.MergeChatJID(lidJID.String(), pnJID.String())
+		}
+		if !pnJID.IsEmpty() {
+			if chatJID.Server == types.HiddenUserServer {
+				m.storeLIDMapping(ctx, chatJID, pnJID)
+				_ = m.db.MergeChatJID(chatJID.String(), pnJID.String())
+			}
+			chatJID = pnJID
+		} else {
+			chatJID = m.resolveCanonicalJID(ctx, chatJID)
+		}
+
 		convName := conv.GetName()
 		if convName == "" {
 			convName = conv.GetDisplayName()
+		}
+		if store.IsRedactedPhone(convName) {
+			convName = ""
 		}
 		_ = m.db.UpsertChat(chatJID.String(), convName, chatJID.Server == types.GroupServer)
 
@@ -430,6 +587,7 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 		}
 	}
 
+	go m.SyncContactsAndGroups(false)
 	m.emit("chats_updated", nil)
 }
 
@@ -437,12 +595,42 @@ func (m *Manager) processIncomingMessage(evt *events.Message, live bool) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
+	ctx := context.Background()
 	chatJID := evt.Info.Chat.ToNonAD()
 	if chatJID.String() == "status@broadcast" || chatJID.Server == types.BroadcastServer || chatJID.Server == types.NewsletterServer {
 		return
 	}
 
+	// Resuelve @lid al numero real usando RecipientAlt / SenderAlt o el mapa LIDStore
+	if chatJID.Server == types.HiddenUserServer {
+		var alt types.JID
+		if evt.Info.IsFromMe && !evt.Info.RecipientAlt.IsEmpty() {
+			alt = evt.Info.RecipientAlt.ToNonAD()
+		} else if !evt.Info.IsFromMe && !evt.Info.SenderAlt.IsEmpty() {
+			alt = evt.Info.SenderAlt.ToNonAD()
+		}
+		if !alt.IsEmpty() && alt.Server == types.DefaultUserServer {
+			m.storeLIDMapping(ctx, chatJID, alt)
+			_ = m.db.MergeChatJID(chatJID.String(), alt.String())
+			chatJID = alt
+		} else {
+			chatJID = m.resolveCanonicalJID(ctx, chatJID)
+		}
+		evt.Info.Chat = chatJID
+	}
+
 	senderJID := evt.Info.Sender.ToNonAD()
+	if senderJID.Server == types.HiddenUserServer {
+		if !evt.Info.SenderAlt.IsEmpty() && evt.Info.SenderAlt.Server == types.DefaultUserServer {
+			alt := evt.Info.SenderAlt.ToNonAD()
+			m.storeLIDMapping(ctx, senderJID, alt)
+			senderJID = alt
+		} else {
+			senderJID = m.resolveCanonicalJID(ctx, senderJID)
+		}
+		evt.Info.Sender = senderJID
+	}
+
 	if evt.Info.PushName != "" && !evt.Info.IsFromMe {
 		m.db.UpsertContact(senderJID.String(), "", evt.Info.PushName)
 	}

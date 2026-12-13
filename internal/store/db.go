@@ -27,6 +27,7 @@ type MediaMeta struct {
 type Chat struct {
 	JID         string `json:"jid"`
 	Name        string `json:"name"`
+	Phone       string `json:"phone,omitempty"`
 	IsGroup     bool   `json:"is_group"`
 	LastMsgText string `json:"last_msg_text"`
 	LastMsgTime int64  `json:"last_msg_time"`
@@ -34,6 +35,13 @@ type Chat struct {
 	Pinned      bool   `json:"pinned"`
 	Archived    bool   `json:"archived"`
 	Muted       bool   `json:"muted"`
+}
+
+type Contact struct {
+	JID      string `json:"jid"`
+	Name     string `json:"name"`
+	PushName string `json:"push_name,omitempty"`
+	Phone    string `json:"phone,omitempty"`
 }
 
 type Message struct {
@@ -168,9 +176,36 @@ func (d *DB) migrate() error {
 	return nil
 }
 
+// IsRedactedPhone detecta numeros ocultos por WhatsApp (ejemplo: "+591······16")
+// para evitar que reemplacen nombres reales o numeros completos.
+func IsRedactedPhone(s string) bool {
+	return strings.ContainsAny(s, "\u2219\u00b7\u2022") || strings.Contains(s, "...")
+}
+
+// PhoneFromJID devuelve el numero completo con "+" si el JID corresponde a un numero real de WhatsApp.
+func PhoneFromJID(jid string) string {
+	if !strings.HasSuffix(jid, "@s.whatsapp.net") && !strings.HasSuffix(jid, "@c.us") {
+		return ""
+	}
+	user := jid[:strings.IndexByte(jid, '@')]
+	if colon := strings.IndexByte(user, ':'); colon > 0 {
+		user = user[:colon]
+	}
+	if user == "" {
+		return ""
+	}
+	return "+" + user
+}
+
 func (d *DB) UpsertContact(jid, name, pushName string) {
 	if jid == "" {
 		return
+	}
+	if IsRedactedPhone(name) {
+		name = ""
+	}
+	if IsRedactedPhone(pushName) {
+		pushName = ""
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -188,9 +223,141 @@ func (d *DB) UpsertContact(jid, name, pushName string) {
 	if best != "" {
 		_, _ = d.sql.Exec(`
 			UPDATE chats SET name = ?
-			WHERE jid = ? AND is_group = 0 AND (name = '' OR name = jid OR name LIKE '%@%')
+			WHERE jid = ? AND is_group = 0
+			  AND (name = '' OR name = jid OR name LIKE '%@%' OR name LIKE '+%' OR name LIKE '%∙%' OR name LIKE '%·%' OR name LIKE '%•%')
 		`, best, jid)
 	}
+}
+
+// CleanRedactedNames limpia nombres de chat o contacto que hayan quedado guardados con numeros enmascarados.
+func (d *DB) CleanRedactedNames() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, _ = d.sql.Exec(`UPDATE chats SET name = '' WHERE is_group = 0 AND (name LIKE '%∙%' OR name LIKE '%·%' OR name LIKE '%•%')`)
+	_, _ = d.sql.Exec(`UPDATE contacts SET name = '' WHERE name LIKE '%∙%' OR name LIKE '%·%' OR name LIKE '%•%'`)
+	_, _ = d.sql.Exec(`UPDATE contacts SET push_name = '' WHERE push_name LIKE '%∙%' OR push_name LIKE '%·%' OR push_name LIKE '%•%'`)
+}
+
+// MergeChatJID unifica un chat guardado bajo un ID privado (@lid) hacia el JID real del numero de telefono (@s.whatsapp.net).
+func (d *DB) MergeChatJID(oldJID, newJID string) error {
+	if oldJID == "" || newJID == "" || oldJID == newJID {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var exists int
+	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM chats WHERE jid = ?`, oldJID).Scan(&exists); err != nil || exists == 0 {
+		return nil
+	}
+
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Migra mensajes sin duplicar los que ya existan en el chat destino
+	_, _ = tx.Exec(`UPDATE OR IGNORE messages SET chat_jid = ? WHERE chat_jid = ?`, newJID, oldJID)
+	_, _ = tx.Exec(`DELETE FROM messages WHERE chat_jid = ?`, oldJID)
+	_, _ = tx.Exec(`UPDATE messages SET sender_jid = ? WHERE sender_jid = ?`, newJID, oldJID)
+
+	// Conserva el ultimo mensaje y los no leidos en el chat destino
+	var oldName, oldLastText string
+	var oldLastTime int64
+	var oldUnread, oldPinned, oldArchived, oldMuted int
+	_ = tx.QueryRow(`SELECT name, last_msg_text, last_msg_time, unread_count, pinned, archived, muted FROM chats WHERE jid = ?`, oldJID).
+		Scan(&oldName, &oldLastText, &oldLastTime, &oldUnread, &oldPinned, &oldArchived, &oldMuted)
+	if IsRedactedPhone(oldName) {
+		oldName = ""
+	}
+
+	_, _ = tx.Exec(`
+		INSERT INTO chats (jid, name, is_group, last_msg_text, last_msg_time, unread_count, pinned, archived, muted)
+		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET
+			name = CASE WHEN chats.name = '' AND excluded.name != '' THEN excluded.name ELSE chats.name END,
+			last_msg_text = CASE WHEN excluded.last_msg_time > chats.last_msg_time THEN excluded.last_msg_text ELSE chats.last_msg_text END,
+			last_msg_time = CASE WHEN excluded.last_msg_time > chats.last_msg_time THEN excluded.last_msg_time ELSE chats.last_msg_time END,
+			unread_count = chats.unread_count + excluded.unread_count,
+			pinned = CASE WHEN excluded.pinned = 1 THEN 1 ELSE chats.pinned END,
+			muted = CASE WHEN excluded.muted = 1 THEN 1 ELSE chats.muted END
+	`, newJID, oldName, oldLastText, oldLastTime, oldUnread, oldPinned, oldArchived, oldMuted)
+
+	_, _ = tx.Exec(`DELETE FROM chats WHERE jid = ?`, oldJID)
+	return tx.Commit()
+}
+
+// ListContacts devuelve la agenda de contactos sincronizados ordenados alfabeticamente.
+func (d *DB) ListContacts(query string, limit int) ([]Contact, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	var rows *sql.Rows
+	var err error
+	q := strings.TrimSpace(query)
+	if q == "" {
+		rows, err = d.sql.Query(`
+			SELECT jid, name, push_name
+			FROM contacts
+			WHERE jid LIKE '%@s.whatsapp.net' AND (name != '' OR push_name != '')
+			ORDER BY LOWER(COALESCE(NULLIF(name, ''), push_name)) ASC
+			LIMIT ?
+		`, limit)
+	} else {
+		like := "%" + q + "%"
+		rows, err = d.sql.Query(`
+			SELECT jid, name, push_name
+			FROM contacts
+			WHERE jid LIKE '%@s.whatsapp.net'
+			  AND (name LIKE ? OR push_name LIKE ? OR jid LIKE ?)
+			ORDER BY LOWER(COALESCE(NULLIF(name, ''), push_name, jid)) ASC
+			LIMIT ?
+		`, like, like, like, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]Contact, 0, 32)
+	for rows.Next() {
+		var c Contact
+		if err := rows.Scan(&c.JID, &c.Name, &c.PushName); err != nil {
+			return nil, err
+		}
+		c.Phone = PhoneFromJID(c.JID)
+		if c.Name == "" {
+			c.Name = c.PushName
+		}
+		if c.Name == "" {
+			c.Name = c.Phone
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+// ListLIDChatJIDs devuelve todos los chats actualmente guardados bajo @lid para intentar migrarlos a numero real.
+func (d *DB) ListLIDChatJIDs() ([]string, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows, err := d.sql.Query(`SELECT jid FROM chats WHERE jid LIKE '%@lid'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jids []string
+	for rows.Next() {
+		var j string
+		if rows.Scan(&j) == nil {
+			jids = append(jids, j)
+		}
+	}
+	return jids, rows.Err()
 }
 
 func (d *DB) GetContactName(jid string) string {
@@ -210,6 +377,9 @@ func (d *DB) GetContactName(jid string) string {
 }
 
 func FormatJIDFallback(jid string) string {
+	if strings.HasSuffix(jid, "@lid") {
+		return "Usuario de WhatsApp"
+	}
 	if idx := strings.IndexByte(jid, '@'); idx > 0 {
 		user := jid[:idx]
 		if colon := strings.IndexByte(user, ':'); colon > 0 {
@@ -223,6 +393,9 @@ func FormatJIDFallback(jid string) string {
 func (d *DB) UpsertChat(jid, name string, isGroup bool) error {
 	if jid == "" {
 		return nil
+	}
+	if !isGroup && IsRedactedPhone(name) {
+		name = ""
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -524,6 +697,10 @@ func (d *DB) ListChats(query string, archivedOnly bool, limit int) ([]Chat, erro
 		c.Pinned = pinned == 1
 		c.Archived = archived == 1
 		c.Muted = muted == 1
+		c.Phone = PhoneFromJID(c.JID)
+		if IsRedactedPhone(c.Name) {
+			c.Name = ""
+		}
 		if c.Name == "" {
 			c.Name = FormatJIDFallback(c.JID)
 		}

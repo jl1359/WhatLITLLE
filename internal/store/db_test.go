@@ -94,4 +94,29 @@ func TestStoreChatsMessagesPhase2(t *testing.T) {
 	if len(activeChats) != 0 || len(archivedChats) != 1 || !archivedChats[0].Pinned {
 		t.Fatalf("archive/pin filter mismatch: active=%d archived=%+v", len(activeChats), archivedChats)
 	}
+
+	// LID chat merge & redacted phone cleanup
+	lid := "98765432109876@lid"
+	pn := "59171234567@s.whatsapp.net"
+	_ = db.UpsertChat(lid, "+591\u2219\u2219\u2219\u2219\u2219\u221916", false)
+	_, _ = db.SaveMessage(Message{
+		ID:        "lid-msg-1",
+		ChatJID:   lid,
+		SenderJID: lid,
+		Timestamp: 2000,
+		MsgType:   "text",
+		Body:      "Mensaje desde LID",
+	}, true)
+	db.UpsertContact(pn, "Carlos Perez", "Carlos")
+	if err := db.MergeChatJID(lid, pn); err != nil {
+		t.Fatalf("MergeChatJID failed: %v", err)
+	}
+	msgs, err := db.GetMessages(pn, 0, 10)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != "lid-msg-1" {
+		t.Fatalf("expected migrated message under PN chat, got %+v err=%v", msgs, err)
+	}
+	contacts, err := db.ListContacts("Carlos", 20)
+	if err != nil || len(contacts) != 1 || contacts[0].Phone != "+59171234567" {
+		t.Fatalf("ListContacts failed: %+v err=%v", contacts, err)
+	}
 }

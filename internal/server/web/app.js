@@ -254,6 +254,10 @@
       await runGlobalSearch();
       return;
     }
+    if (state.tab === 'contacts') {
+      await loadContactsList();
+      return;
+    }
     try {
       const q = encodeURIComponent(state.searchQuery);
       const arch = state.tab === 'archived' ? '1' : '0';
@@ -269,6 +273,77 @@
       renderChatList();
     } catch (e) {
       console.error(e);
+    }
+  }
+
+  async function loadContactsList() {
+    try {
+      const q = encodeURIComponent(state.searchQuery);
+      const data = await apiJSON(`/api/contacts?q=${q}`);
+      const contacts = data.contacts || [];
+      chatListEl.innerHTML = '';
+
+      const bar = document.createElement('div');
+      bar.className = 'contacts-toolbar';
+      bar.innerHTML = `<span>${contacts.length} contactos sincronizados</span>`;
+      const syncBtn = document.createElement('button');
+      syncBtn.className = 'text-btn';
+      syncBtn.textContent = 'Sincronizar';
+      syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = 'Sincronizando...';
+        try {
+          const res = await apiJSON('/api/contacts/sync', { method: 'POST' });
+          showToast(`Contactos actualizados (${res.count || 0}).`);
+          await loadContactsList();
+        } catch (e) {
+          showToast('Error sincronizando: ' + e.message);
+        } finally {
+          syncBtn.disabled = false;
+          syncBtn.textContent = 'Sincronizar';
+        }
+      });
+      bar.appendChild(syncBtn);
+      chatListEl.appendChild(bar);
+
+      if (!contacts.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-hint';
+        empty.textContent = state.searchQuery
+          ? 'No se encontraron contactos con ese filtro.'
+          : 'Aun no hay contactos cargados. Pulsa "Sincronizar" para traer tu agenda desde WhatsApp.';
+        chatListEl.appendChild(empty);
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const ct of contacts) {
+        const el = document.createElement('div');
+        el.className = 'chat-item';
+        const av = document.createElement('div');
+        av.className = 'avatar';
+        fillAvatarEl(av, ct.jid, ct.name);
+
+        const body = document.createElement('div');
+        body.className = 'chat-item-body';
+        body.innerHTML = `
+          <div class="chat-item-top">
+            <span class="chat-item-name">${escapeHTML(ct.name)}</span>
+          </div>
+          <div class="chat-item-bottom">
+            <span class="chat-item-preview">${escapeHTML(ct.phone || ct.jid.split('@')[0])}</span>
+          </div>
+        `;
+        el.appendChild(av);
+        el.appendChild(body);
+        el.addEventListener('click', () => {
+          openChat({ jid: ct.jid, name: ct.name, phone: ct.phone, is_group: false });
+        });
+        frag.appendChild(el);
+      }
+      chatListEl.appendChild(frag);
+    } catch (e) {
+      chatListEl.innerHTML = `<div class="empty-hint">Error cargando contactos: ${escapeHTML(e.message)}</div>`;
     }
   }
 
@@ -381,8 +456,17 @@
     if (pres) {
       chatSub.textContent = pres.text;
       chatSub.classList.add('typing');
+    } else if (state.activeChat.is_group) {
+      chatSub.textContent = 'Grupo';
+      chatSub.classList.remove('typing');
+    } else if (state.activeChat.phone) {
+      chatSub.textContent = state.activeChat.phone;
+      chatSub.classList.remove('typing');
+    } else if (state.activeChat.jid.endsWith('@s.whatsapp.net')) {
+      chatSub.textContent = '+' + state.activeChat.jid.split('@')[0];
+      chatSub.classList.remove('typing');
     } else {
-      chatSub.textContent = state.activeChat.is_group ? 'Grupo' : state.activeChat.jid.split('@')[0];
+      chatSub.textContent = 'Cuenta privada de WhatsApp (sin numero publico)';
       chatSub.classList.remove('typing');
     }
   }
@@ -405,7 +489,7 @@
     updateChatHeaderSub();
     updateChatHeaderFlags();
 
-    if (state.tab !== 'messages') renderChatList();
+    if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
     await loadMessages(false);
 
     if (chat.unread_count > 0) {
@@ -1253,14 +1337,14 @@
                   timer: setTimeout(() => {
                     delete state.presence[d.chat_jid];
                     updateChatHeaderSub();
-                    if (state.tab !== 'messages') renderChatList();
+                    if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
                   }, 7000),
                 };
               } else {
                 delete state.presence[d.chat_jid];
               }
               updateChatHeaderSub();
-              if (state.tab !== 'messages') renderChatList();
+              if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
             }
             break;
         }

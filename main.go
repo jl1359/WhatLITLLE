@@ -24,7 +24,7 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.2.1"
+var version = "0.2.2"
 
 func main() {
 	// Limita el uso de memoria del recolector de basura de Go para mantener el consumo de RAM bajo

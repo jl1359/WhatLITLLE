@@ -84,6 +84,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/chats/new", s.handleNewChat)
 	s.mux.HandleFunc("/api/chats/read", s.handleMarkRead)
 	s.mux.HandleFunc("/api/chats/flags", s.handleChatFlags)
+	s.mux.HandleFunc("/api/contacts", s.handleListContacts)
+	s.mux.HandleFunc("/api/contacts/sync", s.handleSyncContacts)
 	s.mux.HandleFunc("/api/search", s.handleSearchMessages)
 	s.mux.HandleFunc("/api/avatar", s.handleAvatar)
 	s.mux.HandleFunc("/api/messages", s.handleListMessages)
@@ -210,6 +212,26 @@ func (s *Server) handleChatFlags(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Broadcast("chats_updated", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListContacts(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	contacts, err := s.db.ListContacts(q, 300)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"contacts": contacts})
+}
+
+func (s *Server) handleSyncContacts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	s.wa.SyncContactsAndGroups(true)
+	contacts, _ := s.db.ListContacts("", 300)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(contacts)})
 }
 
 func (s *Server) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
