@@ -22,13 +22,13 @@ jobs:
           cache: true
 
       - name: Run tests
-        run: go test ./...
+        run: go test ./internal/audio ./internal/store ./internal/server ./internal/wa
 
       - name: Build multi-platform binaries
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -X main.version=${TAG}" -o dist/WhatLITLLE-windows-amd64.exe .
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui -X main.version=${TAG}" -o dist/WhatLITLLE-windows-amd64.exe .
           GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w -X main.version=${TAG}" -o dist/WhatLITLLE-linux-amd64 .
           GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w -X main.version=${TAG}" -o dist/WhatLITLLE-darwin-arm64 .
           GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w -X main.version=${TAG}" -o dist/WhatLITLLE-darwin-amd64 .

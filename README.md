@@ -2,7 +2,7 @@
 
 **Alternativa ligera de WhatsApp para tu computadora (Windows, Linux y macOS)** pensada para laptops donde la aplicacion oficial supera **1 GB de RAM**.
 
-Todo viene en **un solo archivo ejecutable (`WhatLITLLE.exe`, ~19 MB)**: no necesitas instalar programas extra ni librerias.
+Todo viene en **un solo archivo ejecutable nativo (`WhatLITLLE.exe`, ~23 MB)** con su propia ventana de Windows: **no usa Edge, no usa Chrome, no usa WebView2 y no abre consola negra**.
 
 ---
 
@@ -10,14 +10,14 @@ Todo viene en **un solo archivo ejecutable (`WhatLITLLE.exe`, ~19 MB)**: no nece
 
 La aplicacion oficial de WhatsApp Desktop carga una version pesada de navegador en memoria y suele superar los **1,000 a 1,500 MB de RAM**.
 
-**WhatLITLLE** guarda tu historial en disco y carga solo lo que estas viendo en pantalla:
+**WhatLITLLE** corre como una aplicacion nativa en Go (interfaz Direct3D + SQLite en disco), usando **un solo proceso** en el Administrador de Tareas:
 
-| Aspecto | WhatsApp Desktop (oficial) | WhatLITLLE |
+| Aspecto | WhatsApp Desktop (oficial) | WhatLITLLE (nativo) |
 | :--- | :---: | :---: |
-| **Consumo del motor en RAM** | ~1,000 - 1,500 MB | **~25 - 70 MB** |
+| **Consumo total en RAM** | ~1,000 - 1,500 MB | **~50 - 95 MB (1 solo proceso)** |
+| **Dependencia de Edge / Chrome** | Si (WebView2) | **Ninguna (ventana 100% nativa)** |
 | **Instalacion** | Instalador pesado | **1 solo archivo portable (.exe)** |
 | **Historial de mensajes** | Alto uso en memoria | **Guardado en disco (SQLite)** |
-| **Fotos y archivos** | Descarga pesada en memoria | **Se descargan solo al abrirlos** |
 
 ---
 
@@ -72,15 +72,14 @@ Requiere **Go 1.23 o superior** (no requiere GCC ni CGO):
 git clone https://github.com/jl1359/WhatLITLLE.git
 cd WhatLITLLE
 $env:CGO_ENABLED = "0"
-go build -ldflags="-s -w" -o WhatLITLLE.exe .
+go build -ldflags="-s -w -H=windowsgui" -o WhatLITLLE.exe .
 .\WhatLITLLE.exe
 ```
 
 Opciones de linea de comandos disponibles:
 ```powershell
-.\WhatLITLLE.exe -port=8765             # Cambiar puerto local
-.\WhatLITLLE.exe -browser=default       # Abrir en tu navegador normal
-.\WhatLITLLE.exe -no-browser            # Iniciar solo el motor sin abrir ventana
+.\WhatLITLLE.exe -web                   # Opcional: usar la interfaz en navegador en vez de ventana nativa
+.\WhatLITLLE.exe -port=8765             # Cambiar puerto local (solo con -web)
 .\WhatLITLLE.exe -max-cache-mb=300      # Limite automatico de cache en disco (MB)
 .\WhatLITLLE.exe -data=./mi-carpeta     # Carpeta personalizada para datos locales
 ```
@@ -89,11 +88,12 @@ Opciones de linea de comandos disponibles:
 
 ## Estructura del proyecto
 
-- `main.go`: arranca la aplicacion, limita el uso de memoria y abre la ventana principal.
+- `main.go`: arranca la aplicacion, limita el uso de memoria y lanza la ventana nativa (o modo `-web`).
+- `internal/ui`: interfaz grafica 100% nativa en Go (Gio UI / Direct3D en Windows, sin Edge ni WebView2).
 - `internal/wa`: conexion directa con WhatsApp (QR, historial, envio/recepcion y archivos).
 - `internal/store`: base de datos local SQLite para guardar chats, contactos y mensajes.
-- `internal/audio`: conversor interno de audio para grabar notas de voz compatibles con WhatsApp.
-- `internal/server`: servidor local (solo `127.0.0.1`) y la interfaz grafica (`internal/server/web`).
+- `internal/audio`: conversor interno de audio para notas de voz compatibles con WhatsApp.
+- `internal/server`: servidor local opcional para el modo `-web`.
 
 ---
 

@@ -1,6 +1,6 @@
 // Punto de entrada principal de WhatLITLLE.
-// Inicia la base de datos local, conecta con WhatsApp, levanta el servidor en 127.0.0.1
-// y abre automaticamente la ventana ligera de la aplicacion.
+// Por defecto abre una ventana 100% nativa en Windows (sin Edge, sin Chrome y sin consola negra).
+// Opcionalmente se puede iniciar el modo web con la bandera -web.
 package main
 
 import (
@@ -24,20 +24,20 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.2.3"
+var version = "0.3.0"
 
 func main() {
-	// Mantiene el consumo de RAM del motor Go al minimo devolviendo memoria libre a Windows
+	// Mantiene el consumo de RAM del motor Go al minimo devolviendo memoria libre al sistema
 	debug.SetGCPercent(35)
-	debug.SetMemoryLimit(40 << 20)
+	debug.SetMemoryLimit(45 << 20)
 
 	defaultDataDir := resolveDefaultDataDir()
-	port := flag.Int("port", 8765, "Puerto local (127.0.0.1)")
-	dataDir := flag.String("data", defaultDataDir, "Directorio de datos locales (sesión, mensajes y caché)")
-	maxCacheMB := flag.Int("max-cache-mb", 300, "Límite automático de caché de medios en disco (MB)")
-	noBrowser := flag.Bool("no-browser", false, "No abrir ventana automáticamente")
-	browserMode := flag.String("browser", "app", "Modo de apertura: 'app' (ventana dedicada) o 'default'")
-	showVer := flag.Bool("version", false, "Mostrar versión y salir")
+	dataDir := flag.String("data", defaultDataDir, "Directorio de datos locales (sesion, mensajes y cache)")
+	maxCacheMB := flag.Int("max-cache-mb", 300, "Limite automatico de cache de medios en disco (MB)")
+	webMode := flag.Bool("web", false, "Usar interfaz en navegador en lugar de la ventana nativa")
+	port := flag.Int("port", 8765, "Puerto local (solo en modo -web)")
+	noBrowser := flag.Bool("no-browser", false, "No abrir navegador automaticamente (solo en modo -web)")
+	showVer := flag.Bool("version", false, "Mostrar version y salir")
 	flag.Parse()
 
 	if *showVer {
@@ -49,15 +49,36 @@ func main() {
 		log.Fatalf("Error creando directorio de datos: %v", err)
 	}
 
+	// Limpia cualquier perfil antiguo de Edge de versiones anteriores
+	_ = os.RemoveAll(filepath.Join(*dataDir, "ui-profile"))
+
 	dbPath := filepath.Join(*dataDir, "messages.db")
 	db, err := store.Open(dbPath)
 	if err != nil {
-		log.Fatalf("Error abriendo base de datos de mensajes: %v", err)
+		log.Fatalf("Error abriendo base de datos local: %v", err)
 	}
 	defer db.Close()
 
+	// Libera memoria temporal periodicamente
+	go func() {
+		ticker := time.NewTicker(90 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			debug.FreeOSMemory()
+		}
+	}()
+
+	if *webMode {
+		runWebMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
+		return
+	}
+
+	runDefaultMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
+}
+
+func runWebMode(db *store.DB, dataDir string, maxCacheMB, port int, noBrowser bool) {
 	var srv *server.Server
-	waMgr, err := wa.NewManager(*dataDir, *maxCacheMB, db, func(eventType string, payload any) {
+	waMgr, err := wa.NewManager(dataDir, maxCacheMB, db, func(eventType string, payload any) {
 		if srv != nil {
 			srv.Broadcast(eventType, payload)
 		}
@@ -69,7 +90,7 @@ func main() {
 
 	srv = server.New(db, waMgr)
 
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -91,12 +112,7 @@ func main() {
 	}()
 
 	url := "http://" + addr
-	fmt.Println("==============================================")
-	fmt.Printf("  WhatLITLLE v%s — WhatsApp Ultra Ligero\n", version)
-	fmt.Printf("  URL local : %s\n", url)
-	fmt.Printf("  Datos     : %s\n", *dataDir)
-	fmt.Println("  Presiona Ctrl+C para cerrar WhatLITLLE.")
-	fmt.Println("==============================================")
+	fmt.Printf("WhatLITLLE v%s (modo web) en %s\n", version, url)
 
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -104,22 +120,10 @@ func main() {
 		}
 	}()
 
-	// Devuelve periodicamente memoria temporal al sistema operativo
-	go func() {
-		ticker := time.NewTicker(90 * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			debug.FreeOSMemory()
-		}
-	}()
-
-	// Intenta limpiar la carpeta antigua ui-profile si quedo de versiones previas
-	_ = os.RemoveAll(filepath.Join(*dataDir, "ui-profile"))
-
-	if !*noBrowser {
+	if !noBrowser {
 		go func() {
 			time.Sleep(250 * time.Millisecond)
-			openUI(url, *browserMode)
+			openDefaultBrowser(url)
 		}()
 	}
 
@@ -127,7 +131,6 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	<-sigCh
 
-	fmt.Println("\nCerrando WhatLITLLE...")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
@@ -141,24 +144,7 @@ func resolveDefaultDataDir() string {
 	return "data"
 }
 
-func openUI(url, mode string) {
-	if runtime.GOOS == "windows" && mode == "app" {
-		if browserPath := findLightweightBrowser(); browserPath != "" {
-			// Sin --user-data-dir para reutilizar el navegador existente en lugar de abrir 10 procesos nuevos (~700 MB extra)
-			cmd := exec.Command(
-				browserPath,
-				"--app="+url,
-				"--window-size=1080,740",
-				"--disable-features=msEdgeSidebarV2,msUndersideButton",
-				"--no-first-run",
-				"--no-default-browser-check",
-			)
-			if err := cmd.Start(); err == nil {
-				return
-			}
-		}
-	}
-
+func openDefaultBrowser(url string) {
 	switch runtime.GOOS {
 	case "windows":
 		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
@@ -167,22 +153,4 @@ func openUI(url, mode string) {
 	default:
 		_ = exec.Command("xdg-open", url).Start()
 	}
-}
-
-func findLightweightBrowser() string {
-	candidates := []string{
-		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
-		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
-		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
-		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Google", "Chrome", "Application", "chrome.exe"),
-		filepath.Join(os.Getenv("LocalAppData"), "Google", "Chrome", "Application", "chrome.exe"),
-	}
-	for _, p := range candidates {
-		if p != "" {
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
-	}
-	return ""
 }
