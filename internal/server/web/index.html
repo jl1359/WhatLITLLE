@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatLITLLE — WhatsApp Ultra Ligero</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <header class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot" id="connDot" title="Estado de conexión"></span>
+          <span class="brand-title">WhatLITLLE</span>
+          <span class="ram-pill" id="ramPill" title="Memoria usada por el motor local (Go)">⚡ -- MB</span>
+        </div>
+        <div class="header-actions">
+          <button class="icon-btn" id="btnNewChat" title="Nuevo chat por número" aria-label="Nuevo chat">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="icon-btn" id="btnNotify" title="Activar/desactivar notificaciones de escritorio" aria-label="Notificaciones">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </button>
+          <button class="icon-btn" id="btnClearCache" title="Limpiar caché de medios y liberar RAM" aria-label="Limpiar caché">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+          </button>
+          <button class="icon-btn" id="btnTheme" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          </button>
+          <button class="icon-btn danger" id="btnLogout" title="Cerrar sesión de WhatsApp" aria-label="Cerrar sesión">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="search-wrap">
+        <input type="search" id="searchInput" class="search-input" placeholder="Buscar chats o mensajes... (Ctrl+K)" autocomplete="off" />
+        <div class="sidebar-tabs">
+          <button class="tab-btn active" data-tab="chats">Chats</button>
+          <button class="tab-btn" data-tab="archived">Archivados</button>
+          <button class="tab-btn" data-tab="messages">Mensajes</button>
+        </div>
+      </div>
+
+      <div class="chat-list" id="chatList">
+        <div class="empty-hint">Cargando conversaciones...</div>
+      </div>
+
+      <footer class="sidebar-footer" id="sidebarFooter">
+        <span id="accountLabel">Desconectado</span>
+        <span id="cacheLabel">Caché: 0 MB</span>
+      </footer>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="main" id="mainArea">
+      <div class="welcome-view" id="welcomeView">
+        <div class="welcome-card">
+          <div class="welcome-icon">⚡</div>
+          <h2>WhatLITLLE</h2>
+          <p>Cliente ligero de WhatsApp sin el consumo excesivo de RAM.</p>
+          <p class="welcome-sub">Usa <code>Ctrl+K</code> para buscar, arrastra archivos o pega capturas con <code>Ctrl+V</code>.</p>
+        </div>
+      </div>
+
+      <div class="chat-view hidden" id="chatView">
+        <header class="chat-header">
+          <button class="icon-btn mobile-back" id="btnBack" aria-label="Volver">←</button>
+          <div class="avatar" id="chatAvatar">?</div>
+          <div class="chat-header-info">
+            <div class="chat-header-name" id="chatTitle">Chat</div>
+            <div class="chat-header-sub" id="chatSub"></div>
+          </div>
+          <div class="chat-header-actions">
+            <button class="icon-btn" id="btnPinChat" title="Fijar / desfijar chat">📌</button>
+            <button class="icon-btn" id="btnMuteChat" title="Silenciar / activar notificaciones del chat">🔔</button>
+            <button class="icon-btn" id="btnArchiveChat" title="Archivar / desarchivar chat">📦</button>
+          </div>
+        </header>
+
+        <div class="messages-wrap" id="messagesWrap">
+          <button class="load-more-btn hidden" id="btnLoadMore">Cargar mensajes anteriores</button>
+          <div class="messages-list" id="messagesList"></div>
+        </div>
+
+        <div class="drop-overlay hidden" id="dropOverlay">
+          <div class="drop-box">Suelta tu foto o archivo aquí para enviarlo</div>
+        </div>
+
+        <!-- Reply or Edit preview bar -->
+        <div class="reply-bar hidden" id="replyBar">
+          <div class="reply-bar-accent"></div>
+          <div class="reply-bar-content">
+            <div class="reply-bar-sender" id="replySender"></div>
+            <div class="reply-bar-text" id="replyText"></div>
+          </div>
+          <button class="icon-btn" id="btnCancelReply" title="Cancelar">✕</button>
+        </div>
+
+        <!-- Pending attachment bar -->
+        <div class="attach-bar hidden" id="attachBar">
+          <img id="attachThumb" class="attach-thumb hidden" alt="Vista previa" />
+          <div class="attach-info">
+            <div class="attach-name" id="attachName"></div>
+            <div class="attach-meta" id="attachMeta"></div>
+          </div>
+          <label class="sticker-toggle hidden" id="stickerToggleWrap">
+            <input type="checkbox" id="chkAsSticker" /> Enviar como sticker
+          </label>
+          <button class="icon-btn" id="btnCancelAttach" title="Quitar archivo">✕</button>
+        </div>
+
+        <!-- Built-in lightweight emoji picker -->
+        <div class="emoji-popover hidden" id="emojiPopover"></div>
+
+        <!-- Composer -->
+        <div class="composer" id="composer">
+          <input type="file" id="filePhoto" accept="image/*,video/*" hidden />
+          <input type="file" id="fileDoc" hidden />
+
+          <div class="composer-normal" id="composerNormal">
+            <button class="icon-btn" id="btnEmoji" title="Emojis">😊</button>
+            <button class="icon-btn" id="btnAttachPhoto" title="Enviar foto, video o sticker (también Ctrl+V)">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            </button>
+            <button class="icon-btn" id="btnAttachDoc" title="Enviar archivo o documento">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <textarea id="msgInput" class="msg-input" rows="1" placeholder="Escribe un mensaje..."></textarea>
+            <button class="icon-btn" id="btnVoice" title="Grabar nota de voz">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            </button>
+            <button class="send-btn" id="btnSend" title="Enviar (Enter)">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+            </button>
+          </div>
+
+          <div class="composer-recording hidden" id="composerRecording">
+            <span class="rec-dot"></span>
+            <span class="rec-timer" id="recTimer">0:00</span>
+            <span class="rec-hint">Grabando nota de voz...</span>
+            <button class="btn-secondary" id="btnCancelVoice">Cancelar</button>
+            <button class="btn-primary" id="btnSendVoice">Enviar audio</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- QR / Login Modal -->
+  <div class="modal-backdrop hidden" id="authModal">
+    <div class="modal-card auth-card">
+      <h2>Vincular WhatLITLLE</h2>
+      <p class="auth-desc">Cliente nativo ultra-ligero para escritorio — 100% local en tu equipo.</p>
+      <div class="qr-box" id="qrBox">
+        <div class="spinner"></div>
+        <p id="authStateText">Conectando con WhatsApp...</p>
+      </div>
+      <ol class="auth-steps">
+        <li>Abre <strong>WhatsApp</strong> en tu teléfono.</li>
+        <li>Toca <strong>Menú (⋮)</strong> o <strong>Configuración</strong> → <strong>Dispositivos vinculados</strong>.</li>
+        <li>Toca <strong>Vincular un dispositivo</strong> y escanea este código QR.</li>
+      </ol>
+      <div class="auth-error hidden" id="authError"></div>
+      <button class="btn-primary hidden" id="btnReconnect">Generar nuevo QR / Reconectar</button>
+    </div>
+  </div>
+
+  <!-- New Chat Modal -->
+  <div class="modal-backdrop hidden" id="newChatModal">
+    <div class="modal-card small-card">
+      <h3>Nuevo chat</h3>
+      <p class="modal-hint">Ingresa el número con código de país (sin signos, ej. <code>5215512345678</code> o <code>573001234567</code>).</p>
+      <input type="text" id="newChatPhone" class="text-field" placeholder="Ej. 5215512345678" />
+      <div class="modal-actions">
+        <button class="btn-secondary" id="btnCloseNewChat">Cancelar</button>
+        <button class="btn-primary" id="btnCreateChat">Abrir chat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div class="modal-backdrop hidden" id="lightboxModal">
+    <div class="lightbox">
+      <div class="lightbox-bar">
+        <a id="lightboxDownload" class="btn-secondary" download>⬇ Descargar</a>
+        <button class="icon-btn" id="btnCloseLightbox" title="Cerrar">✕</button>
+      </div>
+      <img id="lightboxImg" alt="Imagen" />
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
