@@ -1,0 +1,21 @@
+# Local user data — NEVER commit WhatsApp sessions, messages, or media!
+data/
+*.db
+*.db-wal
+*.db-shm
+ui-profile/
+
+# Compiled binaries & build artifacts
+*.exe
+WhatLITLLE
+WhatLITLLE-*
+dist/
+build/
+coverage.out
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

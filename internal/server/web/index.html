@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatLITLLE — WhatsApp Ligero</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- Panel izquierdo: lista de conversaciones y controles principales -->
+    <aside class="sidebar" id="sidebar">
+      <header class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot" id="connDot" title="Estado de conexion"></span>
+          <span class="brand-title">WhatLITLLE</span>
+          <span class="ram-pill" id="ramPill" title="Memoria usada por el motor local">RAM: -- MB</span>
+        </div>
+        <div class="header-actions">
+          <button class="text-btn" id="btnNewChat" title="Iniciar una conversacion con un numero nuevo">Nuevo</button>
+          <button class="text-btn" id="btnNotify" title="Activar o desactivar avisos de escritorio">Avisos</button>
+          <button class="text-btn" id="btnClearCache" title="Borrar archivos temporales y liberar memoria">Limpiar</button>
+          <button class="text-btn" id="btnTheme" title="Cambiar entre modo oscuro y claro">Tema</button>
+          <button class="text-btn danger" id="btnLogout" title="Cerrar sesion y desvincular este equipo">Salir</button>
+        </div>
+      </header>
+
+      <div class="search-wrap">
+        <input type="search" id="searchInput" class="search-input" placeholder="Buscar chats, contactos o mensajes (Ctrl+K)..." autocomplete="off" />
+        <div class="sidebar-tabs">
+          <button class="tab-btn active" data-tab="chats">Chats</button>
+          <button class="tab-btn" data-tab="contacts">Contactos</button>
+          <button class="tab-btn" data-tab="archived">Archivados</button>
+          <button class="tab-btn" data-tab="messages">Mensajes</button>
+        </div>
+      </div>
+
+      <div class="chat-list" id="chatList">
+        <div class="empty-hint">Cargando conversaciones...</div>
+      </div>
+
+      <footer class="sidebar-footer" id="sidebarFooter">
+        <span id="accountLabel">Desconectado</span>
+        <span id="cacheLabel">Cache: 0 MB</span>
+      </footer>
+    </aside>
+
+    <!-- Panel derecho: conversacion activa -->
+    <main class="main" id="mainArea">
+      <div class="welcome-view" id="welcomeView">
+        <div class="welcome-card">
+          <h2>WhatLITLLE</h2>
+          <p>Selecciona una conversacion a la izquierda para empezar a chatear.</p>
+          <p class="welcome-sub">Puedes iniciar un chat con el boton <strong>Nuevo</strong>, buscar con <code>Ctrl+K</code>, arrastrar archivos o pegar imagenes con <code>Ctrl+V</code>.</p>
+        </div>
+      </div>
+
+      <div class="chat-view hidden" id="chatView">
+        <header class="chat-header">
+          <button class="text-btn mobile-back" id="btnBack">Volver</button>
+          <div class="avatar" id="chatAvatar">?</div>
+          <div class="chat-header-info">
+            <div class="chat-header-name" id="chatTitle">Chat</div>
+            <div class="chat-header-sub" id="chatSub"></div>
+          </div>
+          <div class="chat-header-actions">
+            <button class="text-btn" id="btnPinChat" title="Mantener este chat siempre arriba">Fijar</button>
+            <button class="text-btn" id="btnMuteChat" title="Silenciar notificaciones de este chat">Silenciar</button>
+            <button class="text-btn" id="btnArchiveChat" title="Mover este chat a la pestana Archivados">Archivar</button>
+          </div>
+        </header>
+
+        <div class="messages-wrap" id="messagesWrap">
+          <button class="load-more-btn hidden" id="btnLoadMore">Cargar mensajes anteriores</button>
+          <div class="messages-list" id="messagesList"></div>
+        </div>
+
+        <div class="drop-overlay hidden" id="dropOverlay">
+          <div class="drop-box">Suelta tu foto o archivo aqui para enviarlo</div>
+        </div>
+
+        <!-- Barra de respuesta o edicion -->
+        <div class="reply-bar hidden" id="replyBar">
+          <div class="reply-bar-accent"></div>
+          <div class="reply-bar-content">
+            <div class="reply-bar-sender" id="replySender"></div>
+            <div class="reply-bar-text" id="replyText"></div>
+          </div>
+          <button class="text-btn" id="btnCancelReply">Cancelar</button>
+        </div>
+
+        <!-- Barra de archivo listo para enviar -->
+        <div class="attach-bar hidden" id="attachBar">
+          <img id="attachThumb" class="attach-thumb hidden" alt="Vista previa" />
+          <div class="attach-info">
+            <div class="attach-name" id="attachName"></div>
+            <div class="attach-meta" id="attachMeta"></div>
+          </div>
+          <label class="sticker-toggle hidden" id="stickerToggleWrap">
+            <input type="checkbox" id="chkAsSticker" /> Enviar como sticker
+          </label>
+          <button class="text-btn" id="btnCancelAttach">Quitar</button>
+        </div>
+
+        <!-- Selector opcional de emojis para texto -->
+        <div class="emoji-popover hidden" id="emojiPopover"></div>
+
+        <!-- Barra inferior para escribir o grabar audio -->
+        <div class="composer" id="composer">
+          <input type="file" id="filePhoto" accept="image/*,video/*" hidden />
+          <input type="file" id="fileDoc" hidden />
+
+          <div class="composer-normal" id="composerNormal">
+            <button class="text-btn" id="btnEmoji" title="Insertar emoji en el mensaje">Emojis</button>
+            <button class="text-btn" id="btnAttachPhoto" title="Elegir una foto, video o sticker">Foto</button>
+            <button class="text-btn" id="btnAttachDoc" title="Adjuntar cualquier documento o archivo">Archivo</button>
+            <textarea id="msgInput" class="msg-input" rows="1" placeholder="Escribe un mensaje..."></textarea>
+            <button class="text-btn" id="btnVoice" title="Grabar una nota de voz con tu microfono">Audio</button>
+            <button class="btn-primary" id="btnSend" title="Enviar mensaje (Enter)">Enviar</button>
+          </div>
+
+          <div class="composer-recording hidden" id="composerRecording">
+            <span class="rec-dot"></span>
+            <span class="rec-timer" id="recTimer">0:00</span>
+            <span class="rec-hint">Grabando nota de voz...</span>
+            <button class="btn-secondary" id="btnCancelVoice">Cancelar</button>
+            <button class="btn-primary" id="btnSendVoice">Enviar audio</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Ventana de vinculacion por codigo QR -->
+  <div class="modal-backdrop hidden" id="authModal">
+    <div class="modal-card auth-card">
+      <h2>Conectar con WhatsApp</h2>
+      <p class="auth-desc">Escanea este codigo una sola vez para usar tu cuenta con muy bajo consumo de memoria.</p>
+      <div class="qr-box" id="qrBox">
+        <div class="spinner"></div>
+        <p id="authStateText">Conectando con WhatsApp...</p>
+      </div>
+      <ol class="auth-steps">
+        <li>Abre <strong>WhatsApp</strong> en tu telefono.</li>
+        <li>Entra a <strong>Dispositivos vinculados</strong> en el menu o configuracion.</li>
+        <li>Toca <strong>Vincular un dispositivo</strong> y apunta la camara a este codigo QR.</li>
+      </ol>
+      <div class="auth-error hidden" id="authError"></div>
+      <button class="btn-primary hidden" id="btnReconnect">Generar nuevo codigo QR</button>
+    </div>
+  </div>
+
+  <!-- Ventana para iniciar un chat nuevo -->
+  <div class="modal-backdrop hidden" id="newChatModal">
+    <div class="modal-card small-card">
+      <h3>Nuevo chat</h3>
+      <p class="modal-hint">Escribe el numero con codigo de pais, solo digitos (ejemplo: <code>5215512345678</code> o <code>573001234567</code>).</p>
+      <input type="text" id="newChatPhone" class="text-field" placeholder="Ejemplo: 5215512345678" />
+      <div class="modal-actions">
+        <button class="btn-secondary" id="btnCloseNewChat">Cancelar</button>
+        <button class="btn-primary" id="btnCreateChat">Abrir chat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Visor de imagen en pantalla grande -->
+  <div class="modal-backdrop hidden" id="lightboxModal">
+    <div class="lightbox">
+      <div class="lightbox-bar">
+        <a id="lightboxDownload" class="btn-secondary" download>Descargar</a>
+        <button class="btn-secondary" id="btnCloseLightbox">Cerrar</button>
+      </div>
+      <img id="lightboxImg" alt="Imagen ampliada" />
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
