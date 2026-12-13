@@ -138,6 +138,7 @@ type App struct {
 	btnPin       widget.Clickable
 	btnMute      widget.Clickable
 	btnArchive   widget.Clickable
+	btnBack      widget.Clickable
 	btnLoadMore  widget.Clickable
 	btnAttach    widget.Clickable
 	btnSend      widget.Clickable
@@ -157,6 +158,7 @@ type App struct {
 // New crea la aplicacion nativa conectada directamente al motor WhatsApp y SQLite.
 func New(db *store.DB, waMgr *wa.Manager) *App {
 	th := material.NewTheme()
+	th.Shaper = buildSystemShaper()
 	a := &App{
 		db:            db,
 		wa:            waMgr,
@@ -313,11 +315,15 @@ func (a *App) invalidate() {
 }
 
 func (a *App) refreshStats() {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
+	ram := currentProcessRAMMB()
+	if ram <= 0 {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		ram = float64(ms.Sys) / (1024 * 1024)
+	}
 	cacheBytes := a.wa.MediaCacheSizeBytes()
 	a.mu.Lock()
-	a.ramMB = float64(ms.Sys) / (1024 * 1024)
+	a.ramMB = ram
 	a.cacheMB = float64(cacheBytes) / (1024 * 1024)
 	a.mu.Unlock()
 }
@@ -480,18 +486,42 @@ func (a *App) layoutFrame(gtx layout.Context) {
 			if st.State != "connected" {
 				return a.layoutAuthScreen(gtx, p, st)
 			}
+			// Diseno responsivo: en ventanas angostas (< 720dp) muestra lista o chat con boton Volver
+			compact := gtx.Constraints.Max.X < gtx.Dp(unit.Dp(720))
+			a.mu.Lock()
+			hasActive := a.activeChat != nil
+			a.mu.Unlock()
+
+			if compact {
+				if hasActive {
+					return a.layoutChatArea(gtx, p, true)
+				}
+				return a.layoutSidebar(gtx, p)
+			}
+
+			sideW := gtx.Constraints.Max.X * 33 / 100
+			minW := gtx.Dp(unit.Dp(310))
+			maxW := gtx.Dp(unit.Dp(400))
+			if sideW < minW {
+				sideW = minW
+			}
+			if sideW > maxW {
+				sideW = maxW
+			}
+
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					w := gtx.Dp(unit.Dp(345))
-					if gtx.Constraints.Max.X < w*2 {
-						w = gtx.Constraints.Max.X * 38 / 100
-					}
-					gtx.Constraints.Min.X = w
-					gtx.Constraints.Max.X = w
+					gtx.Constraints.Min.X = sideW
+					gtx.Constraints.Max.X = sideW
 					return a.layoutSidebar(gtx, p)
 				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					size := image.Pt(1, gtx.Constraints.Max.Y)
+					paint.FillShape(gtx.Ops, p.border, clip.Rect{Max: size}.Op())
+					return layout.Dimensions{Size: size}
+				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return a.layoutChatArea(gtx, p)
+					return a.layoutChatArea(gtx, p, false)
 				}),
 			)
 		}),
@@ -619,6 +649,11 @@ func (a *App) handleEvents(gtx layout.Context) {
 	}
 
 	// Acciones del chat activo
+	if a.btnBack.Clicked(gtx) {
+		a.mu.Lock()
+		a.activeChat = nil
+		a.mu.Unlock()
+	}
 	if a.btnPin.Clicked(gtx) {
 		a.toggleActiveFlag("pinned")
 	}
@@ -896,7 +931,7 @@ func (a *App) layoutSidebar(gtx layout.Context, p palette) layout.Dimensions {
 										return lbl.Layout(gtx)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return drawCard(gtx, color.NRGBA{R: 0, G: 168, B: 132, A: 40}, p.accent, 99, func(gtx layout.Context) layout.Dimensions {
+										return drawCard(gtx, color.NRGBA{R: 0, G: 168, B: 132, A: 40}, p.accent, 10, func(gtx layout.Context) layout.Dimensions {
 											return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 												lbl := material.Caption(a.theme, fmt.Sprintf("RAM: %.0f MB", ram))
 												lbl.Color = p.accent
@@ -1011,23 +1046,37 @@ func (a *App) layoutSidebar(gtx layout.Context, p palette) layout.Dimensions {
 						if btn.Clicked(gtx) {
 							a.openChat(store.Chat{JID: ct.JID, Name: ct.Name, Phone: ct.Phone})
 						}
+						bg := p.panel
+						if btn.Hovered() {
+							bg = p.hover
+						}
 						return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										lbl := material.Body2(a.theme, ct.Name)
-										lbl.Color = p.text
-										lbl.Font.Weight = font.SemiBold
-										lbl.MaxLines = 1
-										return lbl.Layout(gtx)
-									}),
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										lbl := material.Caption(a.theme, ct.Phone)
-										lbl.Color = p.muted
-										lbl.MaxLines = 1
-										return lbl.Layout(gtx)
-									}),
-								)
+							return drawFilledBox(gtx, bg, func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											return drawAvatarBadge(gtx, a.theme, ct.JID, ct.Name, 34)
+										}),
+										layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+										layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+											return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													lbl := material.Body2(a.theme, ct.Name)
+													lbl.Color = p.text
+													lbl.Font.Weight = font.SemiBold
+													lbl.MaxLines = 1
+													return lbl.Layout(gtx)
+												}),
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													lbl := material.Caption(a.theme, ct.Phone)
+													lbl.Color = p.muted
+													lbl.MaxLines = 1
+													return lbl.Layout(gtx)
+												}),
+											)
+										}),
+									)
+								})
 							})
 						})
 					})
@@ -1076,71 +1125,86 @@ func (a *App) layoutSidebar(gtx layout.Context, p palette) layout.Dimensions {
 						bg := p.panel
 						if c.JID == activeJID {
 							bg = p.panel2
+						} else if btn.Hovered() {
+							bg = p.hover
 						}
 						return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							return drawFilledBox(gtx, bg, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return layout.Inset{Top: unit.Dp(9), Bottom: unit.Dp(9), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+										return layout.Inset{Top: unit.Dp(9), Bottom: unit.Dp(9), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-														layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-															lbl := material.Body2(a.theme, c.Name)
-															lbl.Color = p.text
-															lbl.Font.Weight = font.SemiBold
-															lbl.MaxLines = 1
-															return lbl.Layout(gtx)
-														}),
-														layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-															lbl := material.Caption(a.theme, formatChatTime(c.LastMsgTime))
-															lbl.Color = p.muted
-															return lbl.Layout(gtx)
-														}),
-													)
+													return drawAvatarBadge(gtx, a.theme, c.JID, c.Name, 36)
 												}),
-												layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
-												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													preview := c.LastMsgText
-													prevColor := p.muted
-													if pr, ok := presMap[c.JID]; ok {
-														preview = pr
-														prevColor = p.accent
-													} else if preview == "" {
-														preview = "Sin mensajes"
-													}
-													return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-														layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-															lbl := material.Caption(a.theme, preview)
-															lbl.Color = prevColor
-															lbl.MaxLines = 1
-															return lbl.Layout(gtx)
-														}),
+												layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+												layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+													return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-															if c.UnreadCount <= 0 && !c.Pinned {
-																return layout.Dimensions{}
-															}
-															return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+															return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+																layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+																	lbl := material.Body2(a.theme, c.Name)
+																	lbl.Color = p.text
+																	lbl.Font.Weight = font.SemiBold
+																	lbl.MaxLines = 1
+																	return lbl.Layout(gtx)
+																}),
+																layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 																layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-																	if !c.Pinned {
-																		return layout.Dimensions{}
-																	}
-																	lbl := material.Caption(a.theme, "Fijado ")
+																	lbl := material.Caption(a.theme, formatChatTime(c.LastMsgTime))
 																	lbl.Color = p.muted
+																	lbl.MaxLines = 1
+																	return lbl.Layout(gtx)
+																}),
+															)
+														}),
+														layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+															preview := c.LastMsgText
+															prevColor := p.muted
+															if pr, ok := presMap[c.JID]; ok {
+																preview = pr
+																prevColor = p.accent
+															} else if preview == "" {
+																preview = "Sin mensajes"
+															}
+															return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+																layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+																	lbl := material.Caption(a.theme, preview)
+																	lbl.Color = prevColor
+																	lbl.MaxLines = 1
 																	return lbl.Layout(gtx)
 																}),
 																layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-																	if c.UnreadCount <= 0 {
+																	if c.UnreadCount <= 0 && !c.Pinned {
 																		return layout.Dimensions{}
 																	}
-																	return drawCard(gtx, p.accent, p.accent, 99, func(gtx layout.Context) layout.Dimensions {
-																		return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(1), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-																			lbl := material.Caption(a.theme, fmt.Sprintf("%d", c.UnreadCount))
-																			lbl.Color = p.white
-																			lbl.Font.Weight = font.Bold
-																			return lbl.Layout(gtx)
-																		})
+																	return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+																		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+																			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																				if !c.Pinned {
+																					return layout.Dimensions{}
+																				}
+																				lbl := material.Caption(a.theme, "Fijado ")
+																				lbl.Color = p.muted
+																				lbl.MaxLines = 1
+																				return lbl.Layout(gtx)
+																			}),
+																			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																				if c.UnreadCount <= 0 {
+																					return layout.Dimensions{}
+																				}
+																				return drawCard(gtx, p.accent, p.accent, 10, func(gtx layout.Context) layout.Dimensions {
+																					return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(1), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+																						lbl := material.Caption(a.theme, fmt.Sprintf("%d", c.UnreadCount))
+																						lbl.Color = p.white
+																						lbl.Font.Weight = font.Bold
+																						lbl.MaxLines = 1
+																						return lbl.Layout(gtx)
+																					})
+																				})
+																			}),
+																		)
 																	})
 																}),
 															)
@@ -1190,7 +1254,7 @@ func (a *App) layoutSidebar(gtx layout.Context, p palette) layout.Dimensions {
 	})
 }
 
-func (a *App) layoutChatArea(gtx layout.Context, p palette) layout.Dimensions {
+func (a *App) layoutChatArea(gtx layout.Context, p palette, compact bool) layout.Dimensions {
 	a.mu.Lock()
 	chat := a.activeChat
 	msgs := append([]store.Message(nil), a.messages...)
@@ -1248,6 +1312,19 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette) layout.Dimensions {
 			return drawFilledBox(gtx, p.panel2, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if !compact {
+								return layout.Dimensions{}
+							}
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return a.outlineButton(gtx, &a.btnBack, "Volver", false, p)
+							})
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return drawAvatarBadge(gtx, a.theme, chat.JID, chat.Name, 36)
+							})
+						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1345,6 +1422,19 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette) layout.Dimensions {
 			return drawFilledBox(gtx, p.panel2, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if !compact {
+								return layout.Dimensions{}
+							}
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return a.outlineButton(gtx, &a.btnBack, "Volver", false, p)
+							})
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return drawAvatarBadge(gtx, a.theme, chat.JID, chat.Name, 36)
+							})
+						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1377,6 +1467,19 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette) layout.Dimensions {
 			return drawFilledBox(gtx, p.panel2, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if !compact {
+								return layout.Dimensions{}
+							}
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return a.outlineButton(gtx, &a.btnBack, "Volver", false, p)
+							})
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return drawAvatarBadge(gtx, a.theme, chat.JID, chat.Name, 36)
+							})
+						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Caption(a.theme, "Archivo listo: "+filepath.Base(pendingFile))
 							lbl.Color = p.text
@@ -1780,6 +1883,8 @@ func (a *App) outlineButton(gtx layout.Context, btn *widget.Clickable, label str
 		bg = color.NRGBA{R: 0, G: 168, B: 132, A: 40}
 		border = p.accent
 		fg = p.accent
+	} else if btn.Hovered() {
+		bg = p.hover
 	}
 	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return drawCard(gtx, bg, border, 6, func(gtx layout.Context) layout.Dimensions {
@@ -1787,6 +1892,7 @@ func (a *App) outlineButton(gtx layout.Context, btn *widget.Clickable, label str
 				lbl := material.Caption(a.theme, label)
 				lbl.Color = fg
 				lbl.Font.Weight = font.SemiBold
+				lbl.MaxLines = 1
 				return lbl.Layout(gtx)
 			})
 		})
@@ -1799,14 +1905,19 @@ func (a *App) tabButton(gtx layout.Context, btn *widget.Clickable, label string,
 	if active {
 		bg = color.NRGBA{R: 0, G: 168, B: 132, A: 45}
 		fg = p.accent
+	} else if btn.Hovered() {
+		bg = p.hover
+		fg = p.text
 	}
 	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return drawCard(gtx, bg, bg, 6, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(2), Right: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Caption(a.theme, label)
 				lbl.Color = fg
+				lbl.TextSize = unit.Sp(11.5)
 				lbl.Font.Weight = font.SemiBold
 				lbl.Alignment = text.Middle
+				lbl.MaxLines = 1
 				return lbl.Layout(gtx)
 			})
 		})
@@ -1837,6 +1948,14 @@ func drawCard(gtx layout.Context, bg, border color.NRGBA, radiusDp int, w layout
 	dims := w(gtx)
 	call := macro.Stop()
 	rad := gtx.Dp(unit.Dp(radiusDp))
+	// Limita el radio a la mitad del lado menor para evitar deformaciones en las esquinas
+	maxRad := min(dims.Size.X, dims.Size.Y) / 2
+	if rad > maxRad {
+		rad = maxRad
+	}
+	if rad < 0 {
+		rad = 0
+	}
 	rr := clip.UniformRRect(image.Rectangle{Max: dims.Size}, rad)
 	if bg.A > 0 {
 		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
@@ -1846,6 +1965,51 @@ func drawCard(gtx layout.Context, bg, border color.NRGBA, radiusDp int, w layout
 	}
 	call.Add(gtx.Ops)
 	return dims
+}
+
+func drawAvatarBadge(gtx layout.Context, th *material.Theme, jid, name string, sizeDp int) layout.Dimensions {
+	sz := gtx.Dp(unit.Dp(sizeDp))
+	colors := []color.NRGBA{
+		{R: 0, G: 168, B: 132, A: 255},
+		{R: 59, G: 130, B: 246, A: 255},
+		{R: 139, G: 92, B: 246, A: 255},
+		{R: 236, G: 72, B: 153, A: 255},
+		{R: 245, G: 158, B: 11, A: 255},
+		{R: 16, G: 185, B: 129, A: 255},
+		{R: 6, G: 182, B: 212, A: 255},
+		{R: 99, G: 102, B: 241, A: 255},
+	}
+	var h uint32
+	for i := 0; i < len(jid); i++ {
+		h = h*31 + uint32(jid[i])
+	}
+	bg := colors[int(h)%len(colors)]
+
+	clean := strings.TrimSpace(strings.TrimPrefix(name, "+"))
+	parts := strings.Fields(clean)
+	ini := "?"
+	if len(parts) >= 2 {
+		r1 := []rune(parts[0])
+		r2 := []rune(parts[1])
+		if len(r1) > 0 && len(r2) > 0 {
+			ini = strings.ToUpper(string(r1[0]) + string(r2[0]))
+		}
+	} else if r := []rune(clean); len(r) >= 2 {
+		ini = strings.ToUpper(string(r[:2]))
+	} else if len(r) == 1 {
+		ini = strings.ToUpper(string(r[0]))
+	}
+
+	rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+	paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+	gtx.Constraints.Min = image.Pt(sz, sz)
+	gtx.Constraints.Max = image.Pt(sz, sz)
+	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		lbl := material.Caption(th, ini)
+		lbl.Color = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+		lbl.Font.Weight = font.Bold
+		return lbl.Layout(gtx)
+	})
 }
 
 func drawDivider(gtx layout.Context, col color.NRGBA) layout.Dimensions {

@@ -24,7 +24,7 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.3.0"
+var version = "0.3.1"
 
 func main() {
 	// Mantiene el consumo de RAM del motor Go al minimo devolviendo memoria libre al sistema
