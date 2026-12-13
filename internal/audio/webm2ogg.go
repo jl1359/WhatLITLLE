@@ -1,3 +1,5 @@
+// El paquete audio convierte grabaciones WebM/Opus del navegador a formato Ogg/Opus
+// compatible con las notas de voz nativas de WhatsApp, sin depender de ffmpeg.
 package audio
 
 import (

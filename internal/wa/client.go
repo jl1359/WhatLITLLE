@@ -1,3 +1,5 @@
+// El paquete wa conecta WhatLITLLE directamente con WhatsApp usando el protocolo Multi-Device (whatsmeow).
+// Gestiona el codigo QR, historial inicial, mensajes, reacciones, ediciones, notas de voz y descarga de archivos.
 package wa
 
 import (
@@ -585,15 +587,15 @@ func extractQuoted(ctxInfo *waE2E.ContextInfo, db *store.DB) (id, sender, body s
 		case qm.GetExtendedTextMessage() != nil:
 			body = qm.GetExtendedTextMessage().GetText()
 		case qm.GetImageMessage() != nil:
-			body = "📷 " + qm.GetImageMessage().GetCaption()
+			body = strings.TrimSpace("[Foto] " + qm.GetImageMessage().GetCaption())
 		case qm.GetStickerMessage() != nil:
-			body = "🏷️ Sticker"
+			body = "[Sticker]"
 		case qm.GetAudioMessage() != nil:
-			body = "🎤 Nota de voz"
+			body = "[Nota de voz]"
 		case qm.GetVideoMessage() != nil:
-			body = "🎥 " + qm.GetVideoMessage().GetCaption()
+			body = strings.TrimSpace("[Video] " + qm.GetVideoMessage().GetCaption())
 		case qm.GetDocumentMessage() != nil:
-			body = "📎 " + qm.GetDocumentMessage().GetFileName()
+			body = strings.TrimSpace("[Archivo] " + qm.GetDocumentMessage().GetFileName())
 		}
 	}
 	return id, sender, strings.TrimSpace(body)

@@ -1,3 +1,6 @@
+// Punto de entrada principal de WhatLITLLE.
+// Inicia la base de datos local, conecta con WhatsApp, levanta el servidor en 127.0.0.1
+// y abre automaticamente la ventana ligera de la aplicacion.
 package main
 
 import (
@@ -21,10 +24,10 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
-	// Keep Go backend memory usage ultra-low
+	// Limita el uso de memoria del recolector de basura de Go para mantener el consumo de RAM bajo
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(64 << 20)
 

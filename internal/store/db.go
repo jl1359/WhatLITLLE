@@ -1,3 +1,5 @@
+// El paquete store administra la base de datos local SQLite (contactos, chats y mensajes).
+// Al guardar el historial en disco y cargar bloques pequenos, evita consumir memoria RAM innecesaria.
 package store
 
 import (
@@ -261,32 +263,33 @@ func (d *DB) SetChatFlags(chatJID string, pinned, archived, muted *bool) error {
 	return nil
 }
 
+// PreviewText devuelve un texto corto para mostrar en la lista de chats segun el tipo de mensaje.
 func PreviewText(m Message) string {
 	if m.Deleted || m.MsgType == "revoked" {
-		return "🚫 Mensaje eliminado"
+		return "Mensaje eliminado"
 	}
 	switch m.MsgType {
 	case "image":
 		if m.Body != "" {
-			return "📷 " + m.Body
+			return "[Foto] " + m.Body
 		}
-		return "📷 Foto"
+		return "[Foto]"
 	case "sticker":
-		return "🏷️ Sticker"
+		return "[Sticker]"
 	case "ptt":
-		return "🎤 Nota de voz"
+		return "[Nota de voz]"
 	case "audio":
-		return "🎵 Audio"
+		return "[Audio]"
 	case "video":
 		if m.Body != "" {
-			return "🎥 " + m.Body
+			return "[Video] " + m.Body
 		}
-		return "🎥 Video"
+		return "[Video]"
 	case "document":
 		if m.MediaFilename != "" {
-			return "📎 " + m.MediaFilename
+			return "[Archivo] " + m.MediaFilename
 		}
-		return "📎 Archivo"
+		return "[Archivo]"
 	default:
 		return m.Body
 	}
@@ -424,7 +427,7 @@ func (d *DB) RevokeMessage(chatJID, msgID string) error {
 		return err
 	}
 	_, _ = d.sql.Exec(`
-		UPDATE chats SET last_msg_text = '🚫 Mensaje eliminado'
+		UPDATE chats SET last_msg_text = 'Mensaje eliminado'
 		WHERE jid = ? AND last_msg_time = (SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ?)
 	`, chatJID, chatJID, msgID)
 	return nil

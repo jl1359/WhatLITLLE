@@ -1,71 +1,72 @@
-# WhatLITLLE ⚡
+# WhatLITLLE
 
-**Cliente alternativo ultra-ligero de WhatsApp para escritorio (Windows / Linux / macOS)** diseñado para laptops donde la app oficial supera **1 GB de RAM**.
+**Alternativa ligera de WhatsApp para tu computadora (Windows, Linux y macOS)** pensada para laptops donde la aplicacion oficial supera **1 GB de RAM**.
 
-Construido con **Go + `whatsmeow` + SQLite puro + interfaz web minimalista sin frameworks**, empaquetado en **un solo ejecutable portable (~19 MB)** sin Electron, sin Node.js y sin dependencias externas.
+Todo viene en **un solo archivo ejecutable (`WhatLITLLE.exe`, ~19 MB)**: no necesitas instalar programas extra ni librerias.
 
 ---
 
-## ¿Por qué existe WhatLITLLE?
+## Por que consume mucha menos memoria?
 
-WhatsApp Desktop en Windows corre sobre WebView2 (Chromium) cargando toda la aplicación web de Meta, lo que fácilmente supera **1,000 – 1,500 MB de RAM** al abrir varios chats.
+La aplicacion oficial de WhatsApp Desktop carga una version pesada de navegador en memoria y suele superar los **1,000 a 1,500 MB de RAM**.
 
-**WhatLITLLE** reemplaza el frontend pesado por un motor nativo en Go y una interfaz HTML/CSS/JS pura (~35 KB):
+**WhatLITLLE** guarda tu historial en disco y carga solo lo que estas viendo en pantalla:
 
-| Métrica | WhatsApp Desktop (oficial) | WhatLITLLE (motor Go) |
+| Aspecto | WhatsApp Desktop (oficial) | WhatLITLLE |
 | :--- | :---: | :---: |
-| **Motor / Backend RAM** | ~1,000 – 1,500 MB (WebView2 + JS) | **~16 – 70 MB** (`Go heap ~3–10 MB`) |
-| **Instalación** | Instalador + WebView2 pesado | **1 solo ejecutable portable (`.exe`)** |
-| **Historial de chats** | IndexedDB + RAM alta | **SQLite WAL en disco** con paginación |
-| **Archivos y medios** | Caché pesada en memoria | **Descarga perezosa** a disco con límite LRU |
+| **Consumo del motor en RAM** | ~1,000 - 1,500 MB | **~25 - 70 MB** |
+| **Instalacion** | Instalador pesado | **1 solo archivo portable (.exe)** |
+| **Historial de mensajes** | Alto uso en memoria | **Guardado en disco (SQLite)** |
+| **Fotos y archivos** | Descarga pesada en memoria | **Se descargan solo al abrirlos** |
 
 ---
 
-## Funciones incluidas
+## Que puedes hacer con WhatLITLLE
 
-- **Vinculación Multi-Device por código QR** (igual que WhatsApp Web) y sincronización inicial de historial, contactos y grupos.
-- **Mensajes de texto** con enlaces clicables, respuestas citadas (*reply*), **edición de mensajes**, **eliminación para todos** y **reacciones con emojis**.
-- **Checks de estado** (`✓` enviado, `✓✓` entregado, `✓✓` leído) e indicador en vivo de **«escribiendo…»** / **«grabando audio…»**.
-- **Fotos y stickers (`.webp`, incluidos animados):** visor ampliado, arrastrar y soltar, y pegado directo con `Ctrl+V`.
-- **Notas de voz:** reproducción bajo demanda con velocidad `1x / 1.5x / 2x` y **grabación directa desde el micrófono** (convertida internamente a Ogg/Opus PTT en Go puro, sin necesidad de `ffmpeg`).
-- **Archivos y documentos:** envío y descarga de cualquier archivo con límite automático de caché en disco (LRU).
-- **Gestión de chats:** fotos de perfil cacheadas en disco, fijar, archivar, silenciar, buscador de chats y **búsqueda global en todos los mensajes**.
-- **Comodidad de escritorio:** selector de emojis integrado, notificaciones de escritorio, tema oscuro/claro, atajos de teclado (`Ctrl+K`, `Esc`) y monitor de RAM en tiempo real.
-
----
-
-## Arquitectura
-
-```text
-┌──────────────────────────────────────────────────────────┐
-│                 Interfaz Web Minimalista                 │
-│     HTML + CSS + Vanilla JS (~35 KB, sin frameworks)     │
-│     Ventana dedicada (Edge/Chrome --app) o navegador     │
-└──────────────────────────┬───────────────────────────────┘
-                           │ HTTP REST + SSE (127.0.0.1)
-┌──────────────────────────▼───────────────────────────────┐
-│                 WhatLITLLE (Binario Go)                  │
-│  • internal/wa     → Protocolo Multi-Device (whatsmeow)  │
-│  • internal/audio  → Remuxer puro WebM/Opus → Ogg/Opus   │
-│  • internal/store  → SQLite WAL (chats, mensajes, busca) │
-│  • internal/server → API local + SSE + archivos embed    │
-└──────────────────────────┬───────────────────────────────┘
-                           │ Disco local (./data/)
-       session.db · messages.db · media/ (LRU) · avatars/
-```
+- **Conectar tu cuenta con codigo QR**, igual que en WhatsApp Web.
+- **Leer y enviar mensajes de texto**, enlaces, respuestas citadas, editar mensajes enviados y eliminar mensajes para todos.
+- **Ver estados de entrega** (Enviado, Entregado, Leido) y cuando la otra persona esta escribiendo o grabando audio.
+- **Reaccionar a mensajes** y usar el selector rapido de emojis al escribir.
+- **Enviar y ver fotos y stickers** (incluidos animados), arrastrar archivos al chat o pegar capturas con `Ctrl+V`.
+- **Reproducir y grabar notas de voz** directamente desde tu microfono, con selector de velocidad (`1x`, `1.5x`, `2x`).
+- **Enviar y descargar documentos o archivos** de cualquier tipo.
+- **Organizar tus chats:** fijar, silenciar, archivar, buscar conversaciones y buscar palabras dentro de todos tus mensajes.
+- **Usar modo oscuro o claro**, activar avisos de escritorio y liberar memoria cuando quieras con el boton **Limpiar**.
 
 ---
 
-## Instalación y uso rápido
+## Como usarlo (para cualquier usuario)
 
-### Opción 1: Descargar el ejecutable (sin instalar nada)
-1. Ve a la sección **Releases** de este repositorio y descarga `WhatLITLLE-windows-amd64.exe` (o el binario de tu sistema).
-2. Ejecútalo con doble clic.
-   > *Nota en Windows:* al ser un proyecto open-source sin firma comercial, la primera vez Windows SmartScreen puede mostrar un aviso → haz clic en **Más información → Ejecutar de todas formas**.
-3. Escanea el código QR en tu teléfono: **WhatsApp → Dispositivos vinculados → Vincular un dispositivo**.
+### Paso 1: Descargar
+1. Entra a la seccion **Releases** de este repositorio.
+2. Descarga el archivo `WhatLITLLE-windows-amd64.exe` (en Windows).
 
-### Opción 2: Compilar desde código fuente
-Requiere **Go 1.23+** (no requiere GCC ni CGO).
+### Paso 2: Abrir y vincular
+1. Haz doble clic en el archivo descargado.
+   > Nota en Windows: si aparece una ventana azul que dice *"Windows protegio su PC"*, haz clic en **Mas informacion** y luego en **Ejecutar de todas formas**. Esto es normal en programas independientes sin certificado comercial.
+2. Se abrira WhatLITLLE mostrando un **codigo QR**.
+3. En tu telefono, abre **WhatsApp -> Dispositivos vinculados -> Vincular un dispositivo** y escanea el codigo.
+4. En unos segundos apareceran tus chats recientes y ya puedes usarlo normalmente.
+
+### Atajos utiles
+- `Ctrl + K`: ir directo al buscador de chats y mensajes.
+- `Enter`: enviar el mensaje (`Shift + Enter` para bajar de linea).
+- `Ctrl + V`: pegar una imagen del portapapeles en el chat abierto.
+- `Esc`: cerrar ventanas emergentes o cancelar una respuesta/edicion.
+
+---
+
+## Privacidad y cambio de computadora
+
+- **Todo es 100% local:** tu sesion (`data/session.db`), tus mensajes (`data/messages.db`) y tus archivos descargados (`data/media/`) se guardan unicamente dentro de la carpeta `data` en tu propia computadora. Nada pasa por servidores externos.
+- **Si cambias de laptop:** solo descarga `WhatLITLLE.exe` en la nueva computadora y escanea el QR de nuevo.
+- **Importante:** nunca compartas tu carpeta `data` con otras personas, ya que contiene tu sesion privada.
+
+---
+
+## Como compilarlo desde el codigo fuente (opcional para desarrolladores)
+
+Requiere **Go 1.23 o superior** (no requiere GCC ni CGO):
 
 ```powershell
 git clone https://github.com/jl1359/WhatLITLLE.git
@@ -75,42 +76,30 @@ go build -ldflags="-s -w" -o WhatLITLLE.exe .
 .\WhatLITLLE.exe
 ```
 
-O en Windows simplemente haz doble clic en **`Iniciar WhatLITLLE.bat`**.
-
-### Opciones de línea de comandos
+Opciones de linea de comandos disponibles:
 ```powershell
-.\WhatLITLLE.exe -port=8765             # Puerto local (127.0.0.1)
-.\WhatLITLLE.exe -browser=default       # Abrir en tu navegador normal en lugar de ventana --app
-.\WhatLITLLE.exe -no-browser            # Iniciar solo el motor/servidor local
-.\WhatLITLLE.exe -max-cache-mb=300      # Límite automático de caché de medios en disco (MB)
-.\WhatLITLLE.exe -data=./mi-data        # Carpeta personalizada para sesión y mensajes
+.\WhatLITLLE.exe -port=8765             # Cambiar puerto local
+.\WhatLITLLE.exe -browser=default       # Abrir en tu navegador normal
+.\WhatLITLLE.exe -no-browser            # Iniciar solo el motor sin abrir ventana
+.\WhatLITLLE.exe -max-cache-mb=300      # Limite automatico de cache en disco (MB)
+.\WhatLITLLE.exe -data=./mi-carpeta     # Carpeta personalizada para datos locales
 ```
 
-### Atajos de teclado
-- `Ctrl + K`: enfocar buscador de chats / mensajes
-- `Enter`: enviar mensaje (`Shift + Enter` para salto de línea)
-- `Ctrl + V`: pegar imagen del portapapeles directamente en el chat
-- `Esc`: cerrar modales o cancelar respuesta/edición
+---
+
+## Estructura del proyecto
+
+- `main.go`: arranca la aplicacion, limita el uso de memoria y abre la ventana principal.
+- `internal/wa`: conexion directa con WhatsApp (QR, historial, envio/recepcion y archivos).
+- `internal/store`: base de datos local SQLite para guardar chats, contactos y mensajes.
+- `internal/audio`: conversor interno de audio para grabar notas de voz compatibles con WhatsApp.
+- `internal/server`: servidor local (solo `127.0.0.1`) y la interfaz grafica (`internal/server/web`).
 
 ---
 
-## Privacidad y portabilidad
+## Limitaciones conocidas y aviso
 
-- **100% local:** toda tu sesión (`data/session.db`), mensajes (`data/messages.db`) y archivos descargados (`data/media/`) se almacenan únicamente en tu equipo.
-- **Portabilidad:** si cambias de laptop, solo abre `WhatLITLLE.exe` en la nueva PC y vincula con QR (o copia tu carpeta `data/` para conservar tu historial local).
-- **Importante:** nunca compartas tu carpeta `data/` ni la subas a repositorios públicos.
+- **Llamadas de voz y video:** no estan disponibles actualmente porque el protocolo de llamadas de WhatsApp no esta soportado por la libreria base.
+- **Aviso legal:** WhatLITLLE es un proyecto independiente de codigo abierto basado en [`whatsmeow`](https://github.com/tulir/whatsmeow). No esta afiliado ni respaldado por WhatsApp LLC ni Meta Platforms, Inc. Usalo bajo tu propia responsabilidad para uso personal.
 
----
-
-## Limitaciones conocidas y aviso legal
-
-- **Sin llamadas de voz ni video:** el protocolo VoIP propietario de WhatsApp no está soportado por `whatsmeow`.
-- **Aviso:** WhatLITLLE es un proyecto independiente y open-source que utiliza la librería comunitaria [`whatsmeow`](https://github.com/tulir/whatsmeow). No está afiliado, patrocinado ni respaldado por WhatsApp LLC ni Meta Platforms, Inc. Úsalo bajo tu propia responsabilidad para uso personal.
-
----
-
-## Roadmap y contribuciones
-
-Consulta [ROADMAP.md](ROADMAP.md) para ver las próximas funciones planeadas y [CONTRIBUTING.md](CONTRIBUTING.md) si deseas colaborar.
-
-Licencia [MIT](LICENSE).
+Consulta [ROADMAP.md](ROADMAP.md) para ver futuras mejoras y [CONTRIBUTING.md](CONTRIBUTING.md) si deseas colaborar. Licencia [MIT](LICENSE).

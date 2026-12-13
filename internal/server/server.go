@@ -1,3 +1,5 @@
+// El paquete server expone la API HTTP local (solo en 127.0.0.1) y el canal de eventos en tiempo real (SSE)
+// que utiliza la interfaz web embebida dentro del mismo ejecutable.
 package server
 
 import (

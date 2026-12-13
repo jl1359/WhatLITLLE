@@ -1,11 +1,13 @@
 (() => {
+  // Emojis opcionales solo para reacciones y escritura de mensajes (no se usan como iconos de interfaz)
   const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   const EMOJIS = [
     '😀','😁','😂','🤣','😊','😍','🥰','😘','😎','🤩','🤔','😅','😭','😡','🤯','🥳',
     '👍','👎','👏','🙌','🙏','🤝','💪','✌️','👌','❤️','🧡','💛','💚','💙','💜','🔥',
-    '✨','🎉','💯','✅','❌','⚠️','🚀','⚡','💡','📌','📎','📷','🎤','🎵','☕','🍕'
+    '✨','🎉','💯','✅','❌','⚠️','🚀','💡','☕','🍕'
   ];
 
+  // Estado principal en memoria del cliente web (solo mantiene la conversacion abierta)
   const state = {
     selfJID: '',
     tab: 'chats', // chats | archived | messages
@@ -19,7 +21,7 @@
     pendingFile: null,
     pendingFileURL: null,
     searchQuery: '',
-    presence: {}, // chatJID -> { text, timer }
+    presence: {},
     notifyEnabled: localStorage.getItem('whatlittle_notify') === '1',
     recorder: null,
     recChunks: [],
@@ -31,6 +33,7 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Referencias a elementos de la pantalla
   const appEl = $('app');
   const connDot = $('connDot');
   const ramPill = $('ramPill');
@@ -77,13 +80,13 @@
   const lightboxDownload = $('lightboxDownload');
   const toastEl = $('toast');
 
-  // Theme & Notification restore
+  // Restaura el tema y la preferencia de notificaciones del usuario
   if (localStorage.getItem('whatlittle_theme') === 'light') {
     document.body.classList.add('light');
   }
   btnNotify.classList.toggle('active', state.notifyEnabled);
 
-  // Populate lightweight emoji picker once
+  // Crea los botones del selector rapido de emojis una sola vez
   for (const em of EMOJIS) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -112,6 +115,7 @@
     toastTimeout = setTimeout(() => toastEl.classList.add('hidden'), 3200);
   }
 
+  // Genera un color estable para el circulo de iniciales de cada contacto
   function avatarColor(str) {
     const palette = ['#00a884', '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#6366f1'];
     let h = 0;
@@ -126,6 +130,7 @@
     return clean.slice(0, 2).toUpperCase() || '?';
   }
 
+  // Muestra iniciales y carga la foto de perfil solo cuando esta disponible
   function fillAvatarEl(el, jid, name) {
     el.style.background = avatarColor(jid);
     el.textContent = initials(name);
@@ -192,14 +197,16 @@
     return data;
   }
 
+  // Actualiza el indicador de memoria y tamano de cache en pantalla
   function updateStats(stats) {
     if (!stats) return;
     const ram = Math.max(1, Math.round(stats.sys_mb || stats.alloc_mb || 0));
-    ramPill.textContent = `⚡ ${ram} MB`;
-    ramPill.title = `Go Heap: ${(stats.alloc_mb || 0).toFixed(1)} MB | Sistema Go: ${(stats.sys_mb || 0).toFixed(1)} MB`;
-    cacheLabel.textContent = `Caché: ${(stats.cache_mb || 0).toFixed(1)} MB`;
+    ramPill.textContent = `RAM: ${ram} MB`;
+    ramPill.title = `Memoria activa: ${(stats.alloc_mb || 0).toFixed(1)} MB | Reservada por el motor: ${(stats.sys_mb || 0).toFixed(1)} MB`;
+    cacheLabel.textContent = `Cache: ${(stats.cache_mb || 0).toFixed(1)} MB`;
   }
 
+  // Actualiza el estado de conexion y muestra el codigo QR cuando hace falta vincular
   function updateStatus(st) {
     if (!st) return;
     if (st.self_jid) state.selfJID = st.self_jid;
@@ -215,7 +222,7 @@
     authModal.classList.remove('hidden');
     if (st.state === 'qr' && st.qr_data_url) {
       accountLabel.textContent = 'Esperando escaneo QR';
-      qrBox.innerHTML = `<img src="${st.qr_data_url}" alt="Código QR de WhatsApp" />`;
+      qrBox.innerHTML = `<img src="${st.qr_data_url}" alt="Codigo QR de WhatsApp" />`;
       authError.classList.add('hidden');
       btnReconnect.classList.add('hidden');
     } else if (st.state === 'connecting') {
@@ -235,7 +242,7 @@
     }
   }
 
-  // Sidebar Tabs & Loading
+  // Carga de la lista de chats o resultados de busqueda global
   let sidebarTimer = null;
   function scheduleRefreshSidebar() {
     clearTimeout(sidebarTimer);
@@ -287,7 +294,7 @@
             <span class="search-hit-chat">${escapeHTML(h.chat_name)}</span>
             <span class="search-hit-time">${escapeHTML(formatTime(h.timestamp))}</span>
           </div>
-          <div class="search-hit-body">${h.from_me ? 'Tú: ' : ''}${escapeHTML(h.body)}</div>
+          <div class="search-hit-body">${h.from_me ? 'Tu: ' : ''}${escapeHTML(h.body)}</div>
         `;
         el.addEventListener('click', () => {
           openChat({ jid: h.chat_jid, name: h.chat_name, is_group: h.chat_jid.endsWith('@g.us') });
@@ -297,7 +304,7 @@
       chatListEl.innerHTML = '';
       chatListEl.appendChild(frag);
     } catch (e) {
-      chatListEl.innerHTML = `<div class="empty-hint">Error en búsqueda: ${escapeHTML(e.message)}</div>`;
+      chatListEl.innerHTML = `<div class="empty-hint">Error en busqueda: ${escapeHTML(e.message)}</div>`;
     }
   }
 
@@ -305,7 +312,7 @@
     if (!state.chats.length) {
       const hint = state.tab === 'archived'
         ? 'No tienes chats archivados.'
-        : (state.searchQuery ? 'Sin resultados.' : 'Aún no hay chats. Se sincronizan automáticamente al vincular.');
+        : (state.searchQuery ? 'Sin resultados.' : 'Aun no hay chats. Se cargan automaticamente al vincular.');
       chatListEl.innerHTML = `<div class="empty-hint">${hint}</div>`;
       return;
     }
@@ -332,8 +339,8 @@
         <div class="chat-item-bottom">
           <span class="chat-item-preview ${pres ? 'typing' : ''}">${escapeHTML(previewText)}</span>
           <span class="chat-badges">
-            ${c.pinned ? '<span class="mini-flag" title="Fijado">📌</span>' : ''}
-            ${c.muted ? '<span class="mini-flag" title="Silenciado">🔕</span>' : ''}
+            ${c.pinned ? '<span class="mini-tag">Fijado</span>' : ''}
+            ${c.muted ? '<span class="mini-tag">Silenciado</span>' : ''}
             ${c.unread_count > 0 ? `<span class="unread-badge">${c.unread_count}</span>` : ''}
           </span>
         </div>
@@ -357,13 +364,15 @@
     });
   });
 
-  // Active Chat
+  // Actualiza botones de fijar, silenciar y archivar en la cabecera del chat
   function updateChatHeaderFlags() {
     if (!state.activeChat) return;
     btnPinChat.classList.toggle('active', !!state.activeChat.pinned);
+    btnPinChat.textContent = state.activeChat.pinned ? 'Fijado' : 'Fijar';
     btnMuteChat.classList.toggle('active', !!state.activeChat.muted);
-    btnMuteChat.textContent = state.activeChat.muted ? '🔕' : '🔔';
+    btnMuteChat.textContent = state.activeChat.muted ? 'Silenciado' : 'Silenciar';
     btnArchiveChat.classList.toggle('active', !!state.activeChat.archived);
+    btnArchiveChat.textContent = state.activeChat.archived ? 'Archivado' : 'Archivar';
   }
 
   function updateChatHeaderSub() {
@@ -480,6 +489,7 @@
     if (state.messages.some((x) => x.id === m.id)) return;
     const nearBottom = messagesWrap.scrollHeight - messagesWrap.scrollTop - messagesWrap.clientHeight < 130;
     state.messages.push(m);
+    // Mantiene el numero de nodos en pantalla acotado para no subir la memoria
     if (state.messages.length > 250) {
       state.messages.shift();
       if (messagesList.firstChild) messagesList.removeChild(messagesList.firstChild);
@@ -496,10 +506,10 @@
     }
   }
 
-  function renderTick(status) {
-    if (status === 'read') return '<span class="tick read" title="Leído">✓✓</span>';
-    if (status === 'delivered') return '<span class="tick" title="Entregado">✓✓</span>';
-    return '<span class="tick" title="Enviado">✓</span>';
+  function renderStatusLabel(status) {
+    if (status === 'read') return '<span class="status-label read">Leido</span>';
+    if (status === 'delivered') return '<span class="status-label">Entregado</span>';
+    return '<span class="status-label">Enviado</span>';
   }
 
   function createMessageNode(m) {
@@ -525,7 +535,7 @@
     if (m.deleted || m.msg_type === 'revoked') {
       const t = document.createElement('div');
       t.className = 'msg-text';
-      t.textContent = '🚫 Mensaje eliminado';
+      t.textContent = 'Mensaje eliminado';
       bubble.appendChild(t);
     } else {
       if (m.quoted_id && (m.quoted_body || m.quoted_sender)) {
@@ -561,7 +571,7 @@
       } else if (m.msg_type === 'video' && m.has_media) {
         const box = document.createElement('div');
         box.className = 'video-placeholder';
-        box.innerHTML = `<span>▶</span><span>Cargar video ${m.media_size ? '(' + formatSize(m.media_size) + ')' : ''}</span>`;
+        box.textContent = `Ver video ${m.media_size ? '(' + formatSize(m.media_size) + ')' : ''}`;
         box.addEventListener('click', () => {
           const vid = document.createElement('video');
           vid.className = 'media-video';
@@ -575,12 +585,11 @@
         const card = document.createElement('div');
         card.className = 'doc-card';
         card.innerHTML = `
-          <span class="doc-icon">📄</span>
           <div class="doc-info">
             <div class="doc-name" title="${escapeHTML(m.media_filename)}">${escapeHTML(m.media_filename || 'Archivo')}</div>
             <div class="doc-size">${escapeHTML(formatSize(m.media_size))}</div>
           </div>
-          <a class="doc-dl" href="${dlUrl}" download>⬇</a>
+          <a class="doc-dl" href="${dlUrl}" download>Descargar</a>
         `;
         bubble.appendChild(card);
       }
@@ -595,11 +604,11 @@
 
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
-    meta.innerHTML = `${m.edited ? '<span>editado</span>' : ''}<span>${escapeHTML(formatMsgTime(m.timestamp))}</span>${m.from_me && !m.deleted ? renderTick(m.status) : ''}`;
+    meta.innerHTML = `${m.edited ? '<span>Editado</span>' : ''}<span>${escapeHTML(formatMsgTime(m.timestamp))}</span>${m.from_me && !m.deleted ? renderStatusLabel(m.status) : ''}`;
     bubble.appendChild(meta);
     col.appendChild(bubble);
 
-    // Reactions row
+    // Reacciones debajo de la burbuja
     if (m.reactions && Object.keys(m.reactions).length > 0 && !m.deleted) {
       const grouped = {};
       for (const [sender, emoji] of Object.entries(m.reactions)) {
@@ -614,7 +623,7 @@
         const pill = document.createElement('button');
         pill.className = 'reaction-pill' + (info.mine ? ' mine' : '');
         pill.textContent = info.count > 1 ? `${emoji} ${info.count}` : emoji;
-        pill.title = info.mine ? 'Clic para quitar tu reacción' : 'Reaccionar';
+        pill.title = info.mine ? 'Clic para quitar tu reaccion' : 'Reaccionar';
         pill.addEventListener('click', () => sendReaction(m, info.mine ? '' : emoji));
         rRow.appendChild(pill);
       }
@@ -623,15 +632,14 @@
 
     row.appendChild(col);
 
-    // Hover action bar (for non-deleted messages)
+    // Botones de accion claros en texto al pasar el mouse
     if (!m.deleted && m.msg_type !== 'revoked') {
       const actions = document.createElement('div');
       actions.className = 'msg-actions';
 
       const reactBtn = document.createElement('button');
       reactBtn.className = 'msg-act-btn';
-      reactBtn.title = 'Reaccionar';
-      reactBtn.textContent = '😊';
+      reactBtn.textContent = 'Reaccionar';
       reactBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         toggleReactPicker(row, m);
@@ -640,16 +648,14 @@
 
       const replyBtn = document.createElement('button');
       replyBtn.className = 'msg-act-btn';
-      replyBtn.title = 'Responder';
-      replyBtn.textContent = '↩';
+      replyBtn.textContent = 'Responder';
       replyBtn.addEventListener('click', () => setReply(m));
       actions.appendChild(replyBtn);
 
       if (m.from_me && m.msg_type === 'text') {
         const editBtn = document.createElement('button');
         editBtn.className = 'msg-act-btn';
-        editBtn.title = 'Editar mensaje';
-        editBtn.textContent = '✎';
+        editBtn.textContent = 'Editar';
         editBtn.addEventListener('click', () => startEdit(m));
         actions.appendChild(editBtn);
       }
@@ -657,8 +663,7 @@
       if (m.from_me) {
         const delBtn = document.createElement('button');
         delBtn.className = 'msg-act-btn';
-        delBtn.title = 'Eliminar para todos';
-        delBtn.textContent = '🗑';
+        delBtn.textContent = 'Eliminar';
         delBtn.addEventListener('click', () => deleteMessage(m));
         actions.appendChild(delBtn);
       }
@@ -707,7 +712,7 @@
   }
 
   async function deleteMessage(m) {
-    if (!confirm('¿Eliminar este mensaje para todos?')) return;
+    if (!confirm('Eliminar este mensaje para todos?')) return;
     try {
       await apiJSON('/api/messages/delete', {
         method: 'POST',
@@ -722,6 +727,12 @@
   function createAudioPlayer(src, durationSec, isPTT) {
     const wrap = document.createElement('div');
     wrap.className = 'audio-card';
+
+    const tag = document.createElement('span');
+    tag.className = 'audio-tag';
+    tag.textContent = isPTT ? 'Voz' : 'Audio';
+    if (durationSec) tag.title = formatDuration(durationSec);
+
     const audio = document.createElement('audio');
     audio.className = 'audio-native';
     audio.controls = true;
@@ -739,18 +750,12 @@
       speedBtn.textContent = speeds[sIdx] + 'x';
     });
 
-    const badge = document.createElement('span');
-    badge.style.fontSize = '12px';
-    badge.textContent = isPTT ? '🎤' : '🎵';
-    if (durationSec) badge.title = formatDuration(durationSec);
-
-    wrap.appendChild(badge);
+    wrap.appendChild(tag);
     wrap.appendChild(audio);
     wrap.appendChild(speedBtn);
     return wrap;
   }
 
-  // Lightbox
   function openLightbox(src, dlSrc) {
     lightboxImg.src = src;
     lightboxDownload.href = dlSrc;
@@ -763,11 +768,10 @@
   $('btnCloseLightbox').addEventListener('click', closeLightbox);
   lightboxModal.addEventListener('click', (e) => { if (e.target === lightboxModal) closeLightbox(); });
 
-  // Reply / Edit Mode
   function setReply(m) {
     state.editingMsg = null;
     state.replyTo = m;
-    replySender.textContent = 'Respondiendo a ' + (m.from_me ? 'Tú' : (m.sender_name || 'Mensaje'));
+    replySender.textContent = 'Respondiendo a ' + (m.from_me ? 'Tu' : (m.sender_name || 'Mensaje'));
     replyText.textContent = m.body || `[${m.msg_type}]`;
     replyBar.classList.remove('hidden');
     msgInput.focus();
@@ -795,12 +799,11 @@
   }
   $('btnCancelReply').addEventListener('click', clearReplyOrEdit);
 
-  // Pending Attachment
   function setPendingFile(file) {
     clearPendingFile();
     state.pendingFile = file;
     attachName.textContent = file.name || 'archivo';
-    attachMeta.textContent = `${file.type || 'archivo'} · ${formatSize(file.size)}`;
+    attachMeta.textContent = `${file.type || 'archivo'} - ${formatSize(file.size)}`;
     if (file.type && file.type.startsWith('image/')) {
       state.pendingFileURL = URL.createObjectURL(file);
       attachThumb.src = state.pendingFileURL;
@@ -830,7 +833,6 @@
   }
   $('btnCancelAttach').addEventListener('click', clearPendingFile);
 
-  // Send Typing indicator (debounced)
   function notifyTyping(composing, audio = false) {
     if (!state.activeChat) return;
     apiJSON('/api/typing', {
@@ -840,7 +842,6 @@
     }).catch(() => {});
   }
 
-  // Sending Messages
   let sending = false;
   async function sendCurrent() {
     if (sending || !state.activeChat) return;
@@ -852,7 +853,6 @@
     const chatJID = state.activeChat.jid;
 
     try {
-      // Edit mode
       if (state.editingMsg) {
         const target = state.editingMsg;
         clearReplyOrEdit();
@@ -944,7 +944,6 @@
     }
   });
 
-  // Paste image
   msgInput.addEventListener('paste', (e) => {
     const items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
@@ -960,7 +959,6 @@
     }
   });
 
-  // File pickers & Drag/Drop
   $('btnAttachPhoto').addEventListener('click', () => $('filePhoto').click());
   $('btnAttachDoc').addEventListener('click', () => $('fileDoc').click());
   $('filePhoto').addEventListener('change', (e) => { if (e.target.files?.[0]) setPendingFile(e.target.files[0]); });
@@ -977,7 +975,7 @@
     if (e.dataTransfer?.files?.[0]) setPendingFile(e.dataTransfer.files[0]);
   });
 
-  // Voice Note Recording
+  // Grabacion de notas de voz desde el microfono
   async function startRecording() {
     if (!state.activeChat) return;
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1006,7 +1004,7 @@
         recTimer.textContent = formatDuration(Math.floor((Date.now() - state.recStart) / 1000));
       }, 300);
     } catch (e) {
-      showToast('No se pudo acceder al micrófono: ' + e.message);
+      showToast('No se pudo acceder al microfono: ' + e.message);
     }
   }
 
@@ -1049,7 +1047,7 @@
   $('btnCancelVoice').addEventListener('click', () => stopRecording(false));
   $('btnSendVoice').addEventListener('click', () => stopRecording(true));
 
-  // Desktop Notifications
+  // Notificaciones de escritorio
   btnNotify.addEventListener('click', async () => {
     if (!('Notification' in window)) {
       showToast('Notificaciones no soportadas en este navegador.');
@@ -1063,11 +1061,11 @@
       }
       state.notifyEnabled = true;
       localStorage.setItem('whatlittle_notify', '1');
-      showToast('Notificaciones de escritorio activadas.');
+      showToast('Avisos de escritorio activados.');
     } else {
       state.notifyEnabled = false;
       localStorage.setItem('whatlittle_notify', '0');
-      showToast('Notificaciones desactivadas.');
+      showToast('Avisos desactivados.');
     }
     btnNotify.classList.toggle('active', state.notifyEnabled);
   });
@@ -1078,7 +1076,11 @@
     const chat = state.chats.find((c) => c.jid === m.chat_jid);
     if (chat && chat.muted) return;
     const title = chat ? chat.name : (m.sender_name || 'Nuevo mensaje');
-    const body = m.body || (m.msg_type === 'ptt' ? '🎤 Nota de voz' : m.msg_type === 'image' ? '📷 Foto' : m.msg_type === 'sticker' ? '🏷️ Sticker' : '📎 Archivo');
+    const body = m.body || (
+      m.msg_type === 'ptt' ? 'Nota de voz' :
+      m.msg_type === 'image' ? 'Foto' :
+      m.msg_type === 'sticker' ? 'Sticker' : 'Archivo'
+    );
     const n = new Notification(title, { body, tag: m.chat_jid });
     n.onclick = () => {
       window.focus();
@@ -1087,7 +1089,7 @@
     };
   }
 
-  // Global Keyboard Shortcuts
+  // Atajos de teclado
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -1102,7 +1104,6 @@
     }
   });
 
-  // Misc Controls
   $('btnBack').addEventListener('click', () => appEl.classList.remove('chat-open'));
   btnLoadMore.addEventListener('click', () => loadMessages(true));
   searchInput.addEventListener('input', () => {
@@ -1119,7 +1120,7 @@
     try {
       const res = await apiJSON('/api/cache/clear', { method: 'POST' });
       updateStats(res.stats);
-      showToast('Caché de medios limpiada y memoria liberada.');
+      showToast('Cache limpiada y memoria liberada.');
     } catch (e) {
       showToast('Error: ' + e.message);
     }
@@ -1131,7 +1132,7 @@
   });
 
   $('btnLogout').addEventListener('click', async () => {
-    if (!confirm('¿Cerrar la sesión de WhatsApp y desvincular este equipo?')) return;
+    if (!confirm('Cerrar la sesion de WhatsApp y desvincular este equipo?')) return;
     try {
       await apiJSON('/api/logout', { method: 'POST' });
       state.activeChat = null;
@@ -1139,13 +1140,12 @@
       chatView.classList.add('hidden');
       welcomeView.classList.remove('hidden');
       renderChatList();
-      showToast('Sesión cerrada.');
+      showToast('Sesion cerrada.');
     } catch (e) {
       showToast('Error: ' + e.message);
     }
   });
 
-  // New Chat Modal
   $('btnNewChat').addEventListener('click', () => {
     newChatPhone.value = '';
     newChatModal.classList.remove('hidden');
@@ -1171,7 +1171,7 @@
   $('btnCreateChat').addEventListener('click', createNewChat);
   newChatPhone.addEventListener('keydown', (e) => { if (e.key === 'Enter') createNewChat(); });
 
-  // SSE Real-time Event Stream
+  // Conexion en tiempo real con el motor local (Server-Sent Events)
   function connectSSE() {
     const es = new EventSource('/api/events');
     es.onmessage = (ev) => {
@@ -1246,8 +1246,8 @@
             if (d && d.chat_jid) {
               if (state.presence[d.chat_jid]?.timer) clearTimeout(state.presence[d.chat_jid].timer);
               if (d.state === 'composing') {
-                const action = d.media === 'audio' ? 'grabando audio…' : 'escribiendo…';
-                const label = d.chat_jid.endsWith('@g.us') && d.sender_name ? `${d.sender_name} está ${action}` : action;
+                const action = d.media === 'audio' ? 'grabando audio...' : 'escribiendo...';
+                const label = d.chat_jid.endsWith('@g.us') && d.sender_name ? `${d.sender_name} esta ${action}` : action;
                 state.presence[d.chat_jid] = {
                   text: label,
                   timer: setTimeout(() => {
@@ -1265,7 +1265,7 @@
             break;
         }
       } catch (e) {
-        console.error('SSE parse error:', e);
+        console.error('Error procesando evento:', e);
       }
     };
     es.onerror = () => {
