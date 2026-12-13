@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -484,6 +486,9 @@ func (m *Manager) SyncContactsAndGroups(forceAppState bool) {
 		}
 	}
 
+	// Libera los buffers temporales usados durante la sincronizacion
+	runtime.GC()
+	debug.FreeOSMemory()
 	m.emit("chats_updated", nil)
 }
 
@@ -588,6 +593,8 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 	}
 
 	go m.SyncContactsAndGroups(false)
+	runtime.GC()
+	debug.FreeOSMemory()
 	m.emit("chats_updated", nil)
 }
 

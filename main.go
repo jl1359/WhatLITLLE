@@ -24,12 +24,12 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.2.2"
+var version = "0.2.3"
 
 func main() {
-	// Limita el uso de memoria del recolector de basura de Go para mantener el consumo de RAM bajo
-	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(64 << 20)
+	// Mantiene el consumo de RAM del motor Go al minimo devolviendo memoria libre a Windows
+	debug.SetGCPercent(35)
+	debug.SetMemoryLimit(40 << 20)
 
 	defaultDataDir := resolveDefaultDataDir()
 	port := flag.Int("port", 8765, "Puerto local (127.0.0.1)")
@@ -104,10 +104,22 @@ func main() {
 		}
 	}()
 
+	// Devuelve periodicamente memoria temporal al sistema operativo
+	go func() {
+		ticker := time.NewTicker(90 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			debug.FreeOSMemory()
+		}
+	}()
+
+	// Intenta limpiar la carpeta antigua ui-profile si quedo de versiones previas
+	_ = os.RemoveAll(filepath.Join(*dataDir, "ui-profile"))
+
 	if !*noBrowser {
 		go func() {
 			time.Sleep(250 * time.Millisecond)
-			openUI(url, *dataDir, *browserMode)
+			openUI(url, *browserMode)
 		}()
 	}
 
@@ -129,20 +141,15 @@ func resolveDefaultDataDir() string {
 	return "data"
 }
 
-func openUI(url, dataDir, mode string) {
+func openUI(url, mode string) {
 	if runtime.GOOS == "windows" && mode == "app" {
 		if browserPath := findLightweightBrowser(); browserPath != "" {
-			profileDir := filepath.Join(dataDir, "ui-profile")
-			_ = os.MkdirAll(profileDir, 0o755)
+			// Sin --user-data-dir para reutilizar el navegador existente en lugar de abrir 10 procesos nuevos (~700 MB extra)
 			cmd := exec.Command(
 				browserPath,
 				"--app="+url,
-				"--user-data-dir="+profileDir,
 				"--window-size=1080,740",
-				"--disable-extensions",
-				"--disable-sync",
-				"--disable-background-networking",
-				"--disable-component-update",
+				"--disable-features=msEdgeSidebarV2,msUndersideButton",
 				"--no-first-run",
 				"--no-default-browser-check",
 			)
