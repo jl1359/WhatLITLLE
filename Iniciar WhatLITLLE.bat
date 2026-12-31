@@ -1,10 +1,8 @@
 @echo off
-title WhatLITLLE
 cd /d "%~dp0"
 if not exist "WhatLITLLE.exe" (
-  echo Compilando WhatLITLLE...
+  echo Compilando WhatLITLLE nativo...
   set CGO_ENABLED=0
-  go build -ldflags="-s -w" -o WhatLITLLE.exe .
+  go build -ldflags="-s -w -H=windowsgui" -o WhatLITLLE.exe .
 )
-WhatLITLLE.exe
-pause
+start "" "WhatLITLLE.exe"

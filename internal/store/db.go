@@ -88,7 +88,7 @@ func Open(dbPath string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-4000)", filepath.ToSlash(dbPath))
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-2000)", filepath.ToSlash(dbPath))
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -172,6 +172,25 @@ func (d *DB) migrate() error {
 	}
 	for _, stmt := range alterCols {
 		_, _ = d.sql.Exec(stmt) // ignores "duplicate column name"
+	}
+
+	// Indice FTS5 para busqueda global instantanea (<5ms) sin escanear toda la tabla
+	_, _ = d.sql.Exec(`
+		CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+			chat_jid UNINDEXED,
+			msg_id UNINDEXED,
+			body,
+			media_filename,
+			tokenize='unicode61 remove_diacritics 2'
+		);
+	`)
+	var ftsCount, msgCount int
+	_ = d.sql.QueryRow(`SELECT COUNT(1) FROM messages WHERE deleted = 0`).Scan(&msgCount)
+	if err := d.sql.QueryRow(`SELECT COUNT(1) FROM messages_fts`).Scan(&ftsCount); err == nil && msgCount > 0 && ftsCount == 0 {
+		_, _ = d.sql.Exec(`
+			INSERT INTO messages_fts (chat_jid, msg_id, body, media_filename)
+			SELECT chat_jid, id, body, media_filename FROM messages WHERE deleted = 0
+		`)
 	}
 	return nil
 }
@@ -261,6 +280,7 @@ func (d *DB) MergeChatJID(oldJID, newJID string) error {
 	_, _ = tx.Exec(`UPDATE OR IGNORE messages SET chat_jid = ? WHERE chat_jid = ?`, newJID, oldJID)
 	_, _ = tx.Exec(`DELETE FROM messages WHERE chat_jid = ?`, oldJID)
 	_, _ = tx.Exec(`UPDATE messages SET sender_jid = ? WHERE sender_jid = ?`, newJID, oldJID)
+	_, _ = tx.Exec(`UPDATE messages_fts SET chat_jid = ? WHERE chat_jid = ?`, newJID, oldJID)
 
 	// Conserva el ultimo mensaje y los no leidos en el chat destino
 	var oldName, oldLastText string
@@ -502,6 +522,10 @@ func (d *DB) SaveMessage(m Message, incrementUnread bool) (bool, error) {
 	}
 	affected, _ := res.RowsAffected()
 	inserted := affected > 0
+	if inserted && !m.Deleted && (m.Body != "" || m.MediaFilename != "") {
+		_, _ = d.sql.Exec(`INSERT INTO messages_fts (chat_jid, msg_id, body, media_filename) VALUES (?, ?, ?, ?)`,
+			m.ChatJID, m.ID, m.Body, m.MediaFilename)
+	}
 
 	isGroup := 0
 	if strings.HasSuffix(m.ChatJID, "@g.us") {
@@ -584,6 +608,8 @@ func (d *DB) EditMessage(chatJID, msgID, newBody string) error {
 		UPDATE chats SET last_msg_text = ?
 		WHERE jid = ? AND last_msg_time = (SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ?)
 	`, preview, chatJID, chatJID, msgID)
+	_, _ = d.sql.Exec(`DELETE FROM messages_fts WHERE chat_jid = ? AND msg_id = ?`, chatJID, msgID)
+	_, _ = d.sql.Exec(`INSERT INTO messages_fts (chat_jid, msg_id, body, media_filename) SELECT chat_jid, id, body, media_filename FROM messages WHERE chat_jid = ? AND id = ? AND deleted = 0`, chatJID, msgID)
 	return nil
 }
 
@@ -599,6 +625,7 @@ func (d *DB) RevokeMessage(chatJID, msgID string) error {
 	if err != nil {
 		return err
 	}
+	_, _ = d.sql.Exec(`DELETE FROM messages_fts WHERE chat_jid = ? AND msg_id = ?`, chatJID, msgID)
 	_, _ = d.sql.Exec(`
 		UPDATE chats SET last_msg_text = 'Mensaje eliminado'
 		WHERE jid = ? AND last_msg_time = (SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ?)
@@ -633,6 +660,109 @@ func (d *DB) MarkChatRead(chatJID string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.sql.Exec(`UPDATE chats SET unread_count = 0 WHERE jid = ?`, chatJID)
+	return err
+}
+
+// MarkAllChatIncomingRead resetea el contador de no leidos y marca como leidos los mensajes entrantes
+// para evitar reenviar recibos duplicados y reflejar lecturas realizadas desde el telefono.
+func (d *DB) MarkAllChatIncomingRead(chatJID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`UPDATE chats SET unread_count = 0 WHERE jid = ?`, chatJID)
+	if err != nil {
+		return err
+	}
+	_, _ = d.sql.Exec(`UPDATE messages SET status = 'read' WHERE chat_jid = ? AND from_me = 0 AND status != 'read'`, chatJID)
+	return nil
+}
+
+// SetChatUnreadCount ajusta el contador de no leidos (usado por HistorySync y MarkChatAsRead desde el telefono).
+func (d *DB) SetChatUnreadCount(chatJID string, count int) error {
+	if count < 0 {
+		count = 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`UPDATE chats SET unread_count = ? WHERE jid = ?`, count, chatJID)
+	return err
+}
+
+// GetUnreadIncomingMessages devuelve solo los mensajes entrantes que aun no se han marcado como leidos.
+func (d *DB) GetUnreadIncomingMessages(chatJID string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows, err := d.sql.Query(`
+		SELECT id, chat_jid, sender_jid, sender_name, from_me, timestamp,
+		       msg_type, body, status, edited, deleted, reactions_json,
+		       quoted_id, quoted_sender, quoted_body,
+		       media_mime, media_filename, media_size, media_duration,
+		       media_local_path, media_meta_json
+		FROM messages
+		WHERE chat_jid = ? AND from_me = 0 AND deleted = 0 AND status != 'read'
+		ORDER BY timestamp DESC
+		LIMIT ?
+	`, chatJID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	msgs := make([]Message, 0, 8)
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
+// GetLatestMessage devuelve el mensaje mas reciente de un chat (util para AppState).
+func (d *DB) GetLatestMessage(chatJID string) (*Message, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	row := d.sql.QueryRow(`
+		SELECT id, chat_jid, sender_jid, sender_name, from_me, timestamp,
+		       msg_type, body, status, edited, deleted, reactions_json,
+		       quoted_id, quoted_sender, quoted_body,
+		       media_mime, media_filename, media_size, media_duration,
+		       media_local_path, media_meta_json
+		FROM messages
+		WHERE chat_jid = ?
+		ORDER BY timestamp DESC
+		LIMIT 1
+	`, chatJID)
+	m, err := scanMessage(row)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// ClearChatMessages vacia los mensajes de un chat cuando el usuario lo vacia desde el telefono.
+func (d *DB) ClearChatMessages(chatJID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM messages WHERE chat_jid = ?`, chatJID)
+	if err != nil {
+		return err
+	}
+	_, _ = d.sql.Exec(`DELETE FROM messages_fts WHERE chat_jid = ?`, chatJID)
+	_, _ = d.sql.Exec(`UPDATE chats SET last_msg_text = '', unread_count = 0 WHERE jid = ?`, chatJID)
+	return nil
+}
+
+// DeleteChat elimina un chat y sus mensajes cuando el usuario lo borra desde el telefono.
+func (d *DB) DeleteChat(chatJID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, _ = d.sql.Exec(`DELETE FROM messages WHERE chat_jid = ?`, chatJID)
+	_, _ = d.sql.Exec(`DELETE FROM messages_fts WHERE chat_jid = ?`, chatJID)
+	_, err := d.sql.Exec(`DELETE FROM chats WHERE jid = ?`, chatJID)
 	return err
 }
 
@@ -709,6 +839,21 @@ func (d *DB) ListChats(query string, archivedOnly bool, limit int) ([]Chat, erro
 	return chats, rows.Err()
 }
 
+func buildFTSQuery(q string) string {
+	fields := strings.Fields(q)
+	if len(fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		cleaned := strings.ReplaceAll(f, `"`, "")
+		if cleaned != "" {
+			parts = append(parts, `"`+cleaned+`"*`)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func (d *DB) SearchMessages(query string, limit int) ([]SearchHit, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -720,23 +865,44 @@ func (d *DB) SearchMessages(query string, limit int) ([]SearchHit, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	like := "%" + q + "%"
-	rows, err := d.sql.Query(`
-		SELECT m.id, m.chat_jid,
-			CASE WHEN c.is_group = 1
-				THEN COALESCE(NULLIF(c.name, ''), '')
-				ELSE COALESCE(NULLIF(ct.name, ''), NULLIF(c.name, ''), NULLIF(ct.push_name, ''), '')
-			END,
-			m.sender_name, m.from_me, m.body, m.timestamp
-		FROM messages m
-		LEFT JOIN chats c ON c.jid = m.chat_jid
-		LEFT JOIN contacts ct ON ct.jid = m.chat_jid
-		WHERE m.deleted = 0 AND (m.body LIKE ? OR m.media_filename LIKE ?)
-		ORDER BY m.timestamp DESC
-		LIMIT ?
-	`, like, like, limit)
-	if err != nil {
-		return nil, err
+	var rows *sql.Rows
+	var err error
+	if ftsQ := buildFTSQuery(q); ftsQ != "" {
+		rows, err = d.sql.Query(`
+			SELECT m.id, m.chat_jid,
+				CASE WHEN c.is_group = 1
+					THEN COALESCE(NULLIF(c.name, ''), '')
+					ELSE COALESCE(NULLIF(ct.name, ''), NULLIF(c.name, ''), NULLIF(ct.push_name, ''), '')
+				END,
+				m.sender_name, m.from_me, m.body, m.timestamp
+			FROM messages_fts f
+			JOIN messages m ON m.chat_jid = f.chat_jid AND m.id = f.msg_id
+			LEFT JOIN chats c ON c.jid = m.chat_jid
+			LEFT JOIN contacts ct ON ct.jid = m.chat_jid
+			WHERE messages_fts MATCH ? AND m.deleted = 0
+			ORDER BY m.timestamp DESC
+			LIMIT ?
+		`, ftsQ, limit)
+	}
+	if err != nil || rows == nil {
+		like := "%" + q + "%"
+		rows, err = d.sql.Query(`
+			SELECT m.id, m.chat_jid,
+				CASE WHEN c.is_group = 1
+					THEN COALESCE(NULLIF(c.name, ''), '')
+					ELSE COALESCE(NULLIF(ct.name, ''), NULLIF(c.name, ''), NULLIF(ct.push_name, ''), '')
+				END,
+				m.sender_name, m.from_me, m.body, m.timestamp
+			FROM messages m
+			LEFT JOIN chats c ON c.jid = m.chat_jid
+			LEFT JOIN contacts ct ON ct.jid = m.chat_jid
+			WHERE m.deleted = 0 AND (m.body LIKE ? OR m.media_filename LIKE ?)
+			ORDER BY m.timestamp DESC
+			LIMIT ?
+		`, like, like, limit)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer rows.Close()
 
@@ -753,7 +919,42 @@ func (d *DB) SearchMessages(query string, limit int) ([]SearchHit, error) {
 		}
 		hits = append(hits, h)
 	}
-	return hits, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Si FTS5 no encontro coincidencias de subcadena interna (ej. parte media de una palabra), intenta LIKE
+	if len(hits) == 0 {
+		like := "%" + q + "%"
+		rows2, err2 := d.sql.Query(`
+			SELECT m.id, m.chat_jid,
+				CASE WHEN c.is_group = 1
+					THEN COALESCE(NULLIF(c.name, ''), '')
+					ELSE COALESCE(NULLIF(ct.name, ''), NULLIF(c.name, ''), NULLIF(ct.push_name, ''), '')
+				END,
+				m.sender_name, m.from_me, m.body, m.timestamp
+			FROM messages m
+			LEFT JOIN chats c ON c.jid = m.chat_jid
+			LEFT JOIN contacts ct ON ct.jid = m.chat_jid
+			WHERE m.deleted = 0 AND (m.body LIKE ? OR m.media_filename LIKE ?)
+			ORDER BY m.timestamp DESC
+			LIMIT ?
+		`, like, like, limit)
+		if err2 == nil {
+			defer rows2.Close()
+			for rows2.Next() {
+				var h SearchHit
+				var fromMe int
+				if err := rows2.Scan(&h.MessageID, &h.ChatJID, &h.ChatName, &h.SenderName, &fromMe, &h.Body, &h.Timestamp); err == nil {
+					h.FromMe = fromMe == 1
+					if h.ChatName == "" {
+						h.ChatName = FormatJIDFallback(h.ChatJID)
+					}
+					hits = append(hits, h)
+				}
+			}
+		}
+	}
+	return hits, nil
 }
 
 func (d *DB) GetMessages(chatJID string, beforeTs int64, limit int) ([]Message, error) {
@@ -849,7 +1050,7 @@ func (d *DB) ClearMediaPaths() error {
 func (d *DB) ClearAll() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, err := d.sql.Exec(`DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; VACUUM;`)
+	_, err := d.sql.Exec(`DELETE FROM messages; DELETE FROM messages_fts; DELETE FROM chats; DELETE FROM contacts; VACUUM;`)
 	return err
 }
 

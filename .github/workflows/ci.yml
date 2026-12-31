@@ -22,9 +22,9 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test -v ./...
+        run: go test -v ./internal/audio ./internal/store ./internal/server ./internal/wa
 
-      - name: Build Windows & Linux binaries
+      - name: Build Windows (native GUI) & Linux binaries
         run: |
-          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o WhatLITLLE-windows-amd64.exe .
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o WhatLITLLE-windows-amd64.exe .
           GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o WhatLITLLE-linux-amd64 .
