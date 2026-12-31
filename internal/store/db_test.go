@@ -119,4 +119,23 @@ func TestStoreChatsMessagesPhase2(t *testing.T) {
 	if err != nil || len(contacts) != 1 || contacts[0].Phone != "+59171234567" {
 		t.Fatalf("ListContacts failed: %+v err=%v", contacts, err)
 	}
+
+	// Selective unread incoming messages & MarkAllChatIncomingRead
+	unreadMsgs, err := db.GetUnreadIncomingMessages(pn, 10)
+	if err != nil || len(unreadMsgs) != 1 || unreadMsgs[0].ID != "lid-msg-1" {
+		t.Fatalf("expected 1 unread incoming msg, got %+v err=%v", unreadMsgs, err)
+	}
+	if err := db.MarkAllChatIncomingRead(pn); err != nil {
+		t.Fatalf("MarkAllChatIncomingRead failed: %v", err)
+	}
+	unreadMsgs, err = db.GetUnreadIncomingMessages(pn, 10)
+	if err != nil || len(unreadMsgs) != 0 {
+		t.Fatalf("expected 0 unread incoming msgs after read, got %+v err=%v", unreadMsgs, err)
+	}
+
+	// FTS5 search after LID merge
+	hits, err = db.SearchMessages("LID", 10)
+	if err != nil || len(hits) != 1 || hits[0].ChatJID != pn {
+		t.Fatalf("expected FTS5 search hit under merged PN, got %+v err=%v", hits, err)
+	}
 }

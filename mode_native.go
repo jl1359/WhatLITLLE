@@ -11,7 +11,7 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-func runDefaultMode(db *store.DB, dataDir string, maxCacheMB, port int, noBrowser bool) {
+func runGioMode(db *store.DB, dataDir string, maxCacheMB, port int, noBrowser bool) {
 	var desktopApp *ui.App
 	waMgr, err := wa.NewManager(dataDir, maxCacheMB, db, func(eventType string, payload any) {
 		if desktopApp != nil {

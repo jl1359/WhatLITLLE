@@ -24,17 +24,18 @@ import (
 	"github.com/jl1359/WhatLITLLE/internal/wa"
 )
 
-var version = "0.3.1"
+var version = "0.4.0"
 
 func main() {
-	// Mantiene el consumo de RAM del motor Go al minimo devolviendo memoria libre al sistema
-	debug.SetGCPercent(35)
-	debug.SetMemoryLimit(45 << 20)
+	// Equilibrio entre bajo consumo de RAM y fluidez sin GC thrashing al abrir imagenes/videos
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(96 << 20)
 
 	defaultDataDir := resolveDefaultDataDir()
 	dataDir := flag.String("data", defaultDataDir, "Directorio de datos locales (sesion, mensajes y cache)")
 	maxCacheMB := flag.Int("max-cache-mb", 300, "Limite automatico de cache de medios en disco (MB)")
-	webMode := flag.Bool("web", false, "Usar interfaz en navegador en lugar de la ventana nativa")
+	webMode := flag.Bool("web", false, "Usar interfaz en el navegador predeterminado")
+	liteMode := flag.Bool("lite", false, "Usar interfaz ultra ligera Gio UI sin WebView2")
 	port := flag.Int("port", 8765, "Puerto local (solo en modo -web)")
 	noBrowser := flag.Bool("no-browser", false, "No abrir navegador automaticamente (solo en modo -web)")
 	showVer := flag.Bool("version", false, "Mostrar version y salir")
@@ -72,8 +73,12 @@ func main() {
 		runWebMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
 		return
 	}
+	if *liteMode {
+		runGioMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
+		return
+	}
 
-	runDefaultMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
+	runDesktopMode(db, *dataDir, *maxCacheMB, *port, *noBrowser)
 }
 
 func runWebMode(db *store.DB, dataDir string, maxCacheMB, port int, noBrowser bool) {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"gioui.org/op/paint"
 	"golang.org/x/image/draw"
@@ -31,7 +32,7 @@ type imgCache struct {
 	order   []string
 	entries map[string]cachedImg
 	loading map[string]bool
-	failed  map[string]bool
+	failed  map[string]time.Time
 }
 
 func newImgCache(maxItems int) *imgCache {
@@ -42,7 +43,7 @@ func newImgCache(maxItems int) *imgCache {
 		max:     maxItems,
 		entries: make(map[string]cachedImg, maxItems),
 		loading: make(map[string]bool),
-		failed:  make(map[string]bool),
+		failed:  make(map[string]time.Time),
 	}
 }
 
@@ -53,16 +54,28 @@ func (c *imgCache) Get(key string) (cachedImg, bool) {
 	return v, ok
 }
 
+func (c *imgCache) isFailedLocked(key string) bool {
+	ts, ok := c.failed[key]
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > 2*time.Minute {
+		delete(c.failed, key)
+		return false
+	}
+	return true
+}
+
 func (c *imgCache) IsLoadingOrFailed(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.loading[key] || c.failed[key]
+	return c.loading[key] || c.isFailedLocked(key)
 }
 
 func (c *imgCache) MarkLoading(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.loading[key] || c.failed[key] {
+	if c.loading[key] || c.isFailedLocked(key) {
 		return false
 	}
 	if _, ok := c.entries[key]; ok {
@@ -96,7 +109,7 @@ func (c *imgCache) MarkFailed(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.loading, key)
-	c.failed[key] = true
+	c.failed[key] = time.Now()
 }
 
 func (c *imgCache) Clear() {
@@ -105,7 +118,7 @@ func (c *imgCache) Clear() {
 	c.order = nil
 	c.entries = make(map[string]cachedImg, c.max)
 	c.loading = make(map[string]bool)
-	c.failed = make(map[string]bool)
+	c.failed = make(map[string]time.Time)
 }
 
 func decodeImageFile(path string) (image.Image, error) {

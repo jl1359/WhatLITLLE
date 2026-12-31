@@ -110,10 +110,13 @@ type App struct {
 	searchHits  []store.SearchHit
 	activeChat  *store.Chat
 	messages    []store.Message
-	hasMoreMsgs bool
-	oldestTs    int64
-	presence    map[string]string
-	replyTo     *store.Message
+	hasMoreMsgs     bool
+	oldestTs        int64
+	presence        map[string]string
+	userPresence    map[string]wa.UserPresence
+	windowFocused   bool
+	pendingReadChat string
+	replyTo         *store.Message
 	editingMsg  *store.Message
 	pendingFile string
 	showNewChat bool
@@ -165,6 +168,8 @@ func New(db *store.DB, waMgr *wa.Manager) *App {
 		theme:         th,
 		activeTab:     "chats",
 		presence:      make(map[string]string),
+		userPresence:  make(map[string]wa.UserPresence),
+		windowFocused: true,
 		chatClicks:    make(map[string]*widget.Clickable),
 		contactClicks: make(map[string]*widget.Clickable),
 		hitClicks:     make(map[string]*widget.Clickable),
@@ -205,13 +210,24 @@ func (a *App) OnWAEvent(eventType string, payload any) {
 			}
 		}
 
-	case "chats_updated":
+	case "chats_updated", "chat_read":
 		a.reloadSidebarData()
+
+	case "user_presence":
+		if up, ok := payload.(wa.UserPresence); ok && up.JID != "" {
+			a.mu.Lock()
+			a.userPresence[up.JID] = up
+			a.mu.Unlock()
+		}
 
 	case "message":
 		if msg, ok := payload.(store.Message); ok {
 			a.mu.Lock()
+			if !msg.FromMe {
+				delete(a.presence, msg.ChatJID)
+			}
 			activeMatch := a.activeChat != nil && a.activeChat.JID == msg.ChatJID
+			focused := a.windowFocused
 			if activeMatch {
 				exists := false
 				for _, m := range a.messages {
@@ -226,9 +242,12 @@ func (a *App) OnWAEvent(eventType string, payload any) {
 						a.messages = a.messages[len(a.messages)-200:]
 					}
 				}
+				if !msg.FromMe && !focused {
+					a.pendingReadChat = msg.ChatJID
+				}
 			}
 			a.mu.Unlock()
-			if activeMatch && !msg.FromMe {
+			if activeMatch && !msg.FromMe && focused {
 				go func(jid string) {
 					_ = a.wa.MarkChatRead(context.Background(), jid)
 				}(msg.ChatJID)
@@ -294,7 +313,27 @@ func (a *App) Run(version string) {
 		for {
 			switch e := w.Event().(type) {
 			case app.DestroyEvent:
+				a.wa.SetWindowFocus(context.Background(), false)
 				os.Exit(0)
+			case app.ConfigEvent:
+				focused := e.Config.Focused && e.Config.Mode != app.Minimized
+				a.mu.Lock()
+				prev := a.windowFocused
+				a.windowFocused = focused
+				pendingJID := ""
+				if focused && a.activeChat != nil && (a.pendingReadChat == a.activeChat.JID || a.activeChat.UnreadCount > 0) {
+					pendingJID = a.activeChat.JID
+					a.pendingReadChat = ""
+				}
+				a.mu.Unlock()
+				if prev != focused {
+					go a.wa.SetWindowFocus(context.Background(), focused)
+				}
+				if pendingJID != "" {
+					go func(jid string) {
+						_ = a.wa.MarkChatRead(context.Background(), jid)
+					}(pendingJID)
+				}
 			case app.FrameEvent:
 				gtx := app.NewContext(&ops, e)
 				a.layoutFrame(gtx)
@@ -417,12 +456,27 @@ func (a *App) openChat(c store.Chat) {
 	a.replyTo = nil
 	a.editingMsg = nil
 	a.pendingFile = ""
+	a.pendingReadChat = ""
+	a.msgBtns = make(map[string]*msgWidgets)
+	focused := a.windowFocused
 	a.mu.Unlock()
 
 	go func() {
+		if up := a.wa.SetActiveChat(context.Background(), c.JID); up != nil {
+			a.mu.Lock()
+			a.userPresence[up.JID] = *up
+			a.mu.Unlock()
+			a.invalidate()
+		}
 		a.reloadActiveMessages()
 		if c.UnreadCount > 0 {
-			_ = a.wa.MarkChatRead(context.Background(), c.JID)
+			if focused {
+				_ = a.wa.MarkChatRead(context.Background(), c.JID)
+			} else {
+				a.mu.Lock()
+				a.pendingReadChat = c.JID
+				a.mu.Unlock()
+			}
 		}
 	}()
 	a.invalidate()
@@ -764,7 +818,7 @@ func (a *App) toggleActiveFlag(field string) {
 		archived = &v
 	}
 	go func() {
-		_ = a.db.SetChatFlags(c.JID, pinned, archived, muted)
+		_ = a.wa.SetChatFlags(context.Background(), c.JID, pinned, archived, muted)
 		a.reloadSidebarData()
 	}()
 }
@@ -1263,8 +1317,11 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette, compact bool) layout
 	editing := a.editingMsg
 	pendingFile := a.pendingFile
 	presText := ""
+	var userPres wa.UserPresence
+	hasUserPres := false
 	if chat != nil {
 		presText = a.presence[chat.JID]
+		userPres, hasUserPres = a.userPresence[chat.JID]
 	}
 	a.mu.Unlock()
 
@@ -1304,6 +1361,13 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette, compact bool) layout
 	if presText != "" {
 		sub = presText
 		subColor = p.accent
+	} else if !chat.IsGroup && hasUserPres {
+		if userPres.Online {
+			sub = "en linea"
+			subColor = p.accent
+		} else if userPres.LastSeen > 0 {
+			sub = formatLastSeenText(userPres.LastSeen)
+		}
 	}
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -1422,19 +1486,6 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette, compact bool) layout
 			return drawFilledBox(gtx, p.panel2, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if !compact {
-								return layout.Dimensions{}
-							}
-							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return a.outlineButton(gtx, &a.btnBack, "Volver", false, p)
-							})
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return drawAvatarBadge(gtx, a.theme, chat.JID, chat.Name, 36)
-							})
-						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1467,19 +1518,6 @@ func (a *App) layoutChatArea(gtx layout.Context, p palette, compact bool) layout
 			return drawFilledBox(gtx, p.panel2, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if !compact {
-								return layout.Dimensions{}
-							}
-							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return a.outlineButton(gtx, &a.btnBack, "Volver", false, p)
-							})
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return drawAvatarBadge(gtx, a.theme, chat.JID, chat.Name, 36)
-							})
-						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Caption(a.theme, "Archivo listo: "+filepath.Base(pendingFile))
 							lbl.Color = p.text
@@ -2035,6 +2073,23 @@ func formatMsgTime(unixSec int64) string {
 		return ""
 	}
 	return time.Unix(unixSec, 0).Format("15:04")
+}
+
+func formatLastSeenText(unixSec int64) string {
+	if unixSec <= 0 {
+		return ""
+	}
+	t := time.Unix(unixSec, 0)
+	now := time.Now()
+	hm := t.Format("15:04")
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return "ult. vez hoy a las " + hm
+	}
+	yest := now.AddDate(0, 0, -1)
+	if t.Year() == yest.Year() && t.YearDay() == yest.YearDay() {
+		return "ult. vez ayer a las " + hm
+	}
+	return "ult. vez el " + t.Format("02/01") + " a las " + hm
 }
 
 func formatSec(s int) string {

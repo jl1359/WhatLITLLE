@@ -109,4 +109,16 @@ func TestServerEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &chatsResp); err != nil || len(chatsResp.Chats) != 1 || !chatsResp.Chats[0].Pinned {
 		t.Fatalf("expected archived+pinned chat, got: %s", rec.Body.String())
 	}
+
+	// 7. /api/presence/focus & /api/presence/subscribe
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/presence/focus", bytes.NewBufferString(`{"focused":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/presence/focus failed: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/presence/subscribe", bytes.NewBufferString(`{"chat":"59171234567@s.whatsapp.net"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/presence/subscribe failed: %d", rec.Code)
+	}
 }

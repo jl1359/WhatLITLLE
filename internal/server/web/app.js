@@ -22,6 +22,9 @@
     pendingFileURL: null,
     searchQuery: '',
     presence: {},
+    userPresence: {},
+    windowFocused: !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus()),
+    pendingReadChat: '',
     notifyEnabled: localStorage.getItem('whatlittle_notify') === '1',
     recorder: null,
     recChunks: [],
@@ -160,6 +163,36 @@
     return new Date(unixSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
+  function formatDateDayKey(unixSec) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+
+  function formatDateHeader(unixSec) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return 'Hoy';
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    if (d.toDateString() === yest.toDateString()) return 'Ayer';
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+  }
+
+  function formatLastSeen(unixSec) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    const now = new Date();
+    const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return `últ. vez hoy a las ${hm}`;
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    if (d.toDateString() === yest.toDateString()) return `últ. vez ayer a las ${hm}`;
+    const dayStr = d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
+    return `últ. vez el ${dayStr} a las ${hm}`;
+  }
+
   function formatSize(bytes) {
     if (!bytes) return '';
     if (bytes < 1024) return bytes + ' B';
@@ -181,7 +214,14 @@
   }
 
   function linkify(text) {
-    return escapeHTML(text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    let html = escapeHTML(text);
+    // Formato estilo WhatsApp (*negrita*, _cursiva_, ~tachado~, `codigo`)
+    html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    html = html.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,!?:;)])/g, '$1<strong>$2</strong>');
+    html = html.replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s.,!?:;)])/g, '$1<em>$2</em>');
+    html = html.replace(/(^|[\s(])~([^~\n]+)~(?=$|[\s.,!?:;)])/g, '$1<del>$2</del>');
+    html = html.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    return html;
   }
 
   function mediaURL(chatJID, msgID, download = false) {
@@ -215,6 +255,7 @@
       connDot.classList.add('ok');
       authModal.classList.add('hidden');
       accountLabel.textContent = st.push_name ? `${st.push_name} (${st.phone || ''})` : (st.phone || 'Conectado');
+      if (!document.hidden) sendWindowFocusState(true);
       refreshSidebar();
       return;
     }
@@ -270,10 +311,40 @@
           updateChatHeaderFlags();
         }
       }
+      updateWindowTitle();
       renderChatList();
     } catch (e) {
       console.error(e);
     }
+  }
+
+  function updateWindowTitle() {
+    const totalUnread = state.chats.reduce((acc, c) => acc + (c.muted ? 0 : (c.unread_count || 0)), 0);
+    document.title = totalUnread > 0 ? `(${totalUnread}) WhatLITLLE` : 'WhatLITLLE — WhatsApp Ligero';
+  }
+
+  // Actualizacion quirurgica de una sola fila del sidebar (evita destruir 200 avatares en cada evento)
+  function patchChatRow(jid) {
+    if (state.tab !== 'chats' && state.tab !== 'archived') return;
+    const row = chatListEl.querySelector(`.chat-item[data-jid="${CSS.escape(jid)}"]`);
+    if (!row) return;
+    const chat = state.chats.find((c) => c.jid === jid);
+    if (!chat) return;
+
+    const pres = state.presence[jid];
+    const previewEl = row.querySelector('.chat-item-preview');
+    if (previewEl) {
+      previewEl.textContent = pres ? pres.text : (chat.last_msg_text || (chat.is_group ? 'Grupo' : 'Sin mensajes'));
+      previewEl.classList.toggle('typing', !!pres);
+    }
+    const badgesEl = row.querySelector('.chat-badges');
+    if (badgesEl) {
+      badgesEl.innerHTML =
+        (chat.pinned ? '<span class="mini-tag">Fijado</span>' : '') +
+        (chat.muted ? '<span class="mini-tag">Silenciado</span>' : '') +
+        (chat.unread_count > 0 ? `<span class="unread-badge">${chat.unread_count}</span>` : '');
+    }
+    updateWindowTitle();
   }
 
   async function loadContactsList() {
@@ -452,22 +523,112 @@
 
   function updateChatHeaderSub() {
     if (!state.activeChat) return;
-    const pres = state.presence[state.activeChat.jid];
+    const jid = state.activeChat.jid;
+    const pres = state.presence[jid];
+    const userPres = state.userPresence[jid];
+    chatSub.classList.remove('typing', 'online');
+
     if (pres) {
       chatSub.textContent = pres.text;
       chatSub.classList.add('typing');
+    } else if (!state.activeChat.is_group && userPres && userPres.online) {
+      chatSub.textContent = 'en línea';
+      chatSub.classList.add('online');
+    } else if (!state.activeChat.is_group && userPres && userPres.last_seen) {
+      chatSub.textContent = formatLastSeen(userPres.last_seen);
     } else if (state.activeChat.is_group) {
       chatSub.textContent = 'Grupo';
-      chatSub.classList.remove('typing');
     } else if (state.activeChat.phone) {
       chatSub.textContent = state.activeChat.phone;
-      chatSub.classList.remove('typing');
-    } else if (state.activeChat.jid.endsWith('@s.whatsapp.net')) {
-      chatSub.textContent = '+' + state.activeChat.jid.split('@')[0];
-      chatSub.classList.remove('typing');
+    } else if (jid.endsWith('@s.whatsapp.net')) {
+      chatSub.textContent = '+' + jid.split('@')[0];
     } else {
-      chatSub.textContent = 'Cuenta privada de WhatsApp (sin numero publico)';
-      chatSub.classList.remove('typing');
+      chatSub.textContent = 'Cuenta privada de WhatsApp';
+    }
+  }
+
+  function isWindowActivelyFocused() {
+    return !document.hidden && state.windowFocused;
+  }
+
+  function markChatReadNow(jid) {
+    if (!jid) return;
+    state.pendingReadChat = '';
+    const chat = state.chats.find((c) => c.jid === jid);
+    if (chat && chat.unread_count > 0) {
+      chat.unread_count = 0;
+      patchChatRow(jid);
+    }
+    apiJSON('/api/chats/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat: jid }),
+    }).catch(() => {});
+  }
+
+  let blurPresenceTimer = null;
+  function sendWindowFocusState(focused) {
+    state.windowFocused = !!focused;
+    clearTimeout(blurPresenceTimer);
+
+    if (focused) {
+      fetch('/api/presence/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focused: true }),
+        keepalive: true,
+      }).catch(() => {});
+
+      if (!document.hidden && state.activeChat) {
+        const jid = state.activeChat.jid;
+        const shouldRead = state.pendingReadChat === jid || (state.activeChat.unread_count || 0) > 0;
+        if (shouldRead) {
+          markChatReadNow(jid);
+        }
+      }
+    } else {
+      // Auto-leido se detiene AL INSTANTE (state.windowFocused = false),
+      // pero esperamos 5s antes de enviar PresenceUnavailable para no cancelar suscripciones de "en linea / ult. vez" en cambios breves de ventana
+      blurPresenceTimer = setTimeout(() => {
+        if (!state.windowFocused) {
+          fetch('/api/presence/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ focused: false }),
+            keepalive: true,
+          }).catch(() => {});
+        }
+      }, 5000);
+    }
+  }
+
+  window.addEventListener('focus', () => sendWindowFocusState(true));
+  window.addEventListener('blur', () => sendWindowFocusState(false));
+  document.addEventListener('visibilitychange', () => {
+    sendWindowFocusState(!document.hidden && document.hasFocus());
+  });
+  window.addEventListener('pagehide', () => {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/presence/focus', new Blob([JSON.stringify({ focused: false })], { type: 'application/json' }));
+    }
+  });
+
+  function closeActiveChat() {
+    state.activeChat = null;
+    state.messages = [];
+    state.pendingReadChat = '';
+    clearReplyOrEdit();
+    clearPendingFile();
+    appEl.classList.remove('chat-open');
+    chatView.classList.add('hidden');
+    welcomeView.classList.remove('hidden');
+    apiJSON('/api/presence/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat: '' }),
+    }).catch(() => {});
+    if (state.tab === 'chats' || state.tab === 'archived') {
+      chatListEl.querySelectorAll('.chat-item.active').forEach((el) => el.classList.remove('active'));
     }
   }
 
@@ -476,6 +637,7 @@
     state.messages = [];
     state.oldestTs = 0;
     state.hasMore = false;
+    state.pendingReadChat = '';
     clearReplyOrEdit();
     clearPendingFile();
     emojiPopover.classList.add('hidden');
@@ -489,15 +651,32 @@
     updateChatHeaderSub();
     updateChatHeaderFlags();
 
-    if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
+    if (state.tab === 'chats' || state.tab === 'archived') {
+      chatListEl.querySelectorAll('.chat-item.active').forEach((el) => el.classList.remove('active'));
+      const row = chatListEl.querySelector(`.chat-item[data-jid="${CSS.escape(chat.jid)}"]`);
+      if (row) row.classList.add('active');
+    }
+
+    // Suscribirse a presencia ("en linea" / "ult. vez") en tiempo real
+    apiJSON('/api/presence/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat: chat.jid }),
+    }).then((res) => {
+      if (res && res.presence && res.presence.jid) {
+        state.userPresence[res.presence.jid] = res.presence;
+        if (state.activeChat && state.activeChat.jid === res.presence.jid) {
+          updateChatHeaderSub();
+        }
+      }
+    }).catch(() => {});
+
     await loadMessages(false);
 
-    if (chat.unread_count > 0) {
-      apiJSON('/api/chats/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat: chat.jid }),
-      }).catch(() => {});
+    if (chat.unread_count > 0 && isWindowActivelyFocused()) {
+      markChatReadNow(chat.jid);
+    } else if (chat.unread_count > 0) {
+      state.pendingReadChat = chat.jid;
     }
     msgInput.focus();
   }
@@ -556,10 +735,26 @@
 
   function scrollToBottom() { messagesWrap.scrollTop = messagesWrap.scrollHeight; }
 
+  function createDateSeparator(ts) {
+    const sep = document.createElement('div');
+    sep.className = 'date-sep';
+    sep.dataset.dayKey = formatDateDayKey(ts);
+    sep.textContent = formatDateHeader(ts);
+    return sep;
+  }
+
   function renderMessages() {
     messagesList.innerHTML = '';
     const frag = document.createDocumentFragment();
-    for (const m of state.messages) frag.appendChild(createMessageNode(m));
+    let lastDay = '';
+    for (const m of state.messages) {
+      const dayKey = formatDateDayKey(m.timestamp);
+      if (dayKey && dayKey !== lastDay) {
+        frag.appendChild(createDateSeparator(m.timestamp));
+        lastDay = dayKey;
+      }
+      frag.appendChild(createMessageNode(m));
+    }
     messagesList.appendChild(frag);
   }
 
@@ -568,32 +763,52 @@
     if (existing) existing.replaceWith(createMessageNode(m));
   }
 
+  function clearTypingForChat(jid) {
+    if (!state.presence[jid]) return;
+    if (state.presence[jid].timer) clearTimeout(state.presence[jid].timer);
+    delete state.presence[jid];
+    if (state.activeChat && state.activeChat.jid === jid) {
+      updateChatHeaderSub();
+    }
+    patchChatRow(jid);
+  }
+
   function appendMessageIfActive(m) {
+    if (!m.from_me) {
+      clearTypingForChat(m.chat_jid);
+    }
     if (!state.activeChat || m.chat_jid !== state.activeChat.jid) return;
     if (state.messages.some((x) => x.id === m.id)) return;
     const nearBottom = messagesWrap.scrollHeight - messagesWrap.scrollTop - messagesWrap.clientHeight < 130;
+    const prevMsg = state.messages.length ? state.messages[state.messages.length - 1] : null;
     state.messages.push(m);
     // Mantiene el numero de nodos en pantalla acotado para no subir la memoria
     if (state.messages.length > 250) {
       state.messages.shift();
-      if (messagesList.firstChild) messagesList.removeChild(messagesList.firstChild);
+      const firstMsg = messagesList.querySelector('.msg-row');
+      if (firstMsg) firstMsg.remove();
+    }
+    const dayKey = formatDateDayKey(m.timestamp);
+    if (dayKey && (!prevMsg || formatDateDayKey(prevMsg.timestamp) !== dayKey)) {
+      messagesList.appendChild(createDateSeparator(m.timestamp));
     }
     messagesList.appendChild(createMessageNode(m));
     if (nearBottom || m.from_me) scrollToBottom();
 
     if (!m.from_me) {
-      apiJSON('/api/chats/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat: m.chat_jid }),
-      }).catch(() => {});
+      // SOLO marca como leido si la ventana esta enfocada y visible; asi no roba notificaciones al celular
+      if (isWindowActivelyFocused()) {
+        markChatReadNow(m.chat_jid);
+      } else {
+        state.pendingReadChat = m.chat_jid;
+      }
     }
   }
 
   function renderStatusLabel(status) {
-    if (status === 'read') return '<span class="status-label read">Leido</span>';
-    if (status === 'delivered') return '<span class="status-label">Entregado</span>';
-    return '<span class="status-label">Enviado</span>';
+    if (status === 'read') return '<span class="msg-check read" title="Leído">✓✓</span>';
+    if (status === 'delivered') return '<span class="msg-check" title="Entregado">✓✓</span>';
+    return '<span class="msg-check" title="Enviado">✓</span>';
   }
 
   function createMessageNode(m) {
@@ -1185,6 +1400,7 @@
       else if (!emojiPopover.classList.contains('hidden')) emojiPopover.classList.add('hidden');
       else if (state.replyTo || state.editingMsg) clearReplyOrEdit();
       else if (state.pendingFile) clearPendingFile();
+      else if (state.activeChat) closeActiveChat();
     }
   });
 
@@ -1281,6 +1497,24 @@
           case 'chats_updated':
             scheduleRefreshSidebar();
             break;
+          case 'chat_read':
+            if (d && d.chat_jid) {
+              const chat = state.chats.find((c) => c.jid === d.chat_jid);
+              if (chat) {
+                chat.unread_count = 0;
+                patchChatRow(d.chat_jid);
+              }
+              if (state.pendingReadChat === d.chat_jid) state.pendingReadChat = '';
+            }
+            break;
+          case 'user_presence':
+            if (d && d.jid) {
+              state.userPresence[d.jid] = d;
+              if (state.activeChat && state.activeChat.jid === d.jid) {
+                updateChatHeaderSub();
+              }
+            }
+            break;
           case 'receipt':
             if (d && state.activeChat && state.activeChat.jid === d.chat_jid) {
               const idSet = new Set(d.ids || []);
@@ -1331,20 +1565,20 @@
               if (state.presence[d.chat_jid]?.timer) clearTimeout(state.presence[d.chat_jid].timer);
               if (d.state === 'composing') {
                 const action = d.media === 'audio' ? 'grabando audio...' : 'escribiendo...';
-                const label = d.chat_jid.endsWith('@g.us') && d.sender_name ? `${d.sender_name} esta ${action}` : action;
+                const label = d.chat_jid.endsWith('@g.us') && d.sender_name ? `${d.sender_name} está ${action}` : action;
                 state.presence[d.chat_jid] = {
                   text: label,
                   timer: setTimeout(() => {
-                    delete state.presence[d.chat_jid];
-                    updateChatHeaderSub();
-                    if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
-                  }, 7000),
+                    clearTypingForChat(d.chat_jid);
+                  }, 9000),
                 };
               } else {
                 delete state.presence[d.chat_jid];
               }
-              updateChatHeaderSub();
-              if (state.tab === 'chats' || state.tab === 'archived') renderChatList();
+              if (state.activeChat && state.activeChat.jid === d.chat_jid) {
+                updateChatHeaderSub();
+              }
+              patchChatRow(d.chat_jid);
             }
             break;
         }

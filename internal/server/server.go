@@ -93,6 +93,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/messages/delete", s.handleDeleteMessage)
 	s.mux.HandleFunc("/api/react", s.handleReact)
 	s.mux.HandleFunc("/api/typing", s.handleTyping)
+	s.mux.HandleFunc("/api/presence/focus", s.handleWindowFocus)
+	s.mux.HandleFunc("/api/presence/subscribe", s.handleSubscribePresence)
+	s.mux.HandleFunc("/api/presence/debug", s.handleDebugPresence)
 	s.mux.HandleFunc("/api/send/text", s.handleSendText)
 	s.mux.HandleFunc("/api/send/media", s.handleSendMedia)
 	s.mux.HandleFunc("/api/media", s.handleGetMedia)
@@ -206,11 +209,10 @@ func (s *Server) handleChatFlags(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "chat requerido")
 		return
 	}
-	if err := s.db.SetChatFlags(req.Chat, req.Pinned, req.Archived, req.Muted); err != nil {
+	if err := s.wa.SetChatFlags(r.Context(), req.Chat, req.Pinned, req.Archived, req.Muted); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.Broadcast("chats_updated", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -392,6 +394,43 @@ func (s *Server) handleTyping(w http.ResponseWriter, r *http.Request) {
 		go s.wa.SendTyping(context.Background(), req.Chat, req.Composing, req.Audio)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWindowFocus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Focused bool `json:"focused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "JSON inválido")
+		return
+	}
+	go s.wa.SetWindowFocus(context.Background(), req.Focused)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSubscribePresence(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Chat string `json:"chat"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "JSON inválido")
+		return
+	}
+	cached := s.wa.SetActiveChat(r.Context(), req.Chat)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "presence": cached})
+}
+
+func (s *Server) handleDebugPresence(w http.ResponseWriter, r *http.Request) {
+	chat := r.URL.Query().Get("chat")
+	writeJSON(w, http.StatusOK, s.wa.DebugPresenceInfo(r.Context(), chat))
 }
 
 func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {

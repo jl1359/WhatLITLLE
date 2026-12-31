@@ -271,7 +271,8 @@ html, body {
 .chat-header-info { flex: 1; min-width: 0; }
 .chat-header-name { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-header-sub { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-header-sub.typing { color: var(--accent-hover); font-weight: 600; }
+.chat-header-sub.typing,
+.chat-header-sub.online { color: var(--accent-hover); font-weight: 600; }
 .chat-header-actions { display: flex; align-items: center; gap: 4px; }
 
 .mobile-back { display: none; }
@@ -279,9 +280,24 @@ html, body {
 .messages-wrap {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 24px;
+  padding: 16px 28px;
   display: flex;
   flex-direction: column;
+  background-image: radial-gradient(rgba(134, 150, 160, 0.06) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.date-sep {
+  align-self: center;
+  margin: 10px 0 6px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  user-select: none;
 }
 
 .load-more-btn {
@@ -342,8 +358,16 @@ body.light .msg-quote { background: rgba(0, 0, 0, 0.06); }
 .msg-quote-sender { font-weight: 700; color: var(--accent-hover); }
 .msg-quote-body { color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
 
-.msg-text { white-space: pre-wrap; line-height: 1.4; }
+.msg-text { white-space: pre-wrap; line-height: 1.42; }
 .msg-text a { color: #53bdeb; text-decoration: underline; }
+.msg-text code {
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 12.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.22);
+}
+body.light .msg-text code { background: rgba(0, 0, 0, 0.07); }
 
 .msg-meta {
   font-size: 10.5px;
@@ -351,10 +375,18 @@ body.light .msg-quote { background: rgba(0, 0, 0, 0.06); }
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin-top: 3px;
 }
-.status-label.read { color: var(--status-read); font-weight: 600; }
+.msg-check {
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -2.5px;
+  padding-right: 2px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+.msg-check.read { color: var(--status-read); }
 
 /* Acciones al pasar el mouse sobre un mensaje */
 .msg-actions {

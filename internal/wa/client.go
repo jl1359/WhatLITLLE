@@ -18,12 +18,15 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -45,6 +48,13 @@ type Status struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
+type UserPresence struct {
+	JID       string `json:"jid"`
+	Online    bool   `json:"online"`
+	LastSeen  int64  `json:"last_seen,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type EventCallback func(eventType string, payload any)
 
 type Manager struct {
@@ -63,6 +73,16 @@ type Manager struct {
 	dlLocks      sync.Map
 	avatarMisses sync.Map // jid -> time.Time (negative cache to avoid repeated lookups)
 	httpClient   *http.Client
+
+	presMu        sync.RWMutex
+	presSendMu    sync.Mutex
+	userPresence  map[string]UserPresence
+	subscribedAt  map[string]time.Time
+	typingTimers  map[string]*time.Timer
+	activeChatJID string
+	selfFocused   atomic.Bool
+	lastSelfAvail atomic.Bool
+	cacheBytes    atomic.Int64
 }
 
 func NewManager(dataDir string, maxCacheMB int, db *store.DB, onEvent EventCallback) (*Manager, error) {
@@ -78,7 +98,7 @@ func NewManager(dataDir string, maxCacheMB int, db *store.DB, onEvent EventCallb
 		maxCacheMB = 300
 	}
 
-	waStore.SetOSInfo("WhatLITLLE", [3]uint32{0, 2, 0})
+	waStore.SetOSInfo("WhatLITLLE", [3]uint32{0, 4, 0})
 
 	m := &Manager{
 		dataDir:       dataDir,
@@ -89,7 +109,12 @@ func NewManager(dataDir string, maxCacheMB int, db *store.DB, onEvent EventCallb
 		status:        Status{State: "disconnected"},
 		onEvent:       onEvent,
 		httpClient:    &http.Client{Timeout: 12 * time.Second},
+		userPresence:  make(map[string]UserPresence),
+		subscribedAt:  make(map[string]time.Time),
+		typingTimers:  make(map[string]*time.Timer),
 	}
+	m.selfFocused.Store(true)
+	m.recalcMediaCacheBytes()
 
 	if err := m.initClient(context.Background()); err != nil {
 		return nil, err
@@ -281,9 +306,27 @@ func (m *Manager) handleEvent(rawEvt any) {
 			}
 			pushName = cli.Store.PushName
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 				defer cancel()
+				// Registra PushName al conectar y luego respeta si la ventana tiene foco o no
 				_ = cli.SendPresence(ctx, types.PresenceAvailable)
+				m.lastSelfAvail.Store(true)
+				if !m.selfFocused.Load() {
+					time.Sleep(1200 * time.Millisecond)
+					if !m.selfFocused.Load() {
+						ctx2, cancel2 := context.WithTimeout(context.Background(), 4*time.Second)
+						defer cancel2()
+						_ = cli.SendPresence(ctx2, types.PresenceUnavailable)
+						m.lastSelfAvail.Store(false)
+					}
+					return
+				}
+				m.presMu.RLock()
+				active := m.activeChatJID
+				m.presMu.RUnlock()
+				if active != "" {
+					m.SubscribeChatPresence(context.Background(), active, true)
+				}
 			}()
 		}
 		m.setStatus(Status{State: "connected", Phone: phone, PushName: pushName, SelfJID: selfJID})
@@ -355,8 +398,12 @@ func (m *Manager) handleEvent(rawEvt any) {
 	case *events.Receipt:
 		chatJID := m.resolveCanonicalJID(context.Background(), evt.Chat).String()
 		var status string
+		isReadSelf := false
 		switch evt.Type {
-		case types.ReceiptTypeRead, types.ReceiptTypeReadSelf, types.ReceiptTypePlayed, types.ReceiptTypePlayedSelf:
+		case types.ReceiptTypeReadSelf, types.ReceiptTypePlayedSelf:
+			status = "read"
+			isReadSelf = true
+		case types.ReceiptTypeRead, types.ReceiptTypePlayed:
 			status = "read"
 		case types.ReceiptTypeDelivered, types.ReceiptTypeSender:
 			status = "delivered"
@@ -373,20 +420,134 @@ func (m *Manager) handleEvent(rawEvt any) {
 				"status":   status,
 			})
 		}
+		if isReadSelf {
+			// El usuario leyo este chat desde el telefono: sincroniza contador local inmediatamente
+			_ = m.db.MarkAllChatIncomingRead(chatJID)
+			m.emit("chat_read", map[string]any{"chat_jid": chatJID})
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.Presence:
+		canon := m.resolveCanonicalJID(context.Background(), evt.From).String()
+		if canon != "" {
+			var lastSeen int64
+			if !evt.LastSeen.IsZero() {
+				lastSeen = evt.LastSeen.Unix()
+			}
+			up := UserPresence{
+				JID:       canon,
+				Online:    !evt.Unavailable,
+				LastSeen:  lastSeen,
+				UpdatedAt: time.Now().Unix(),
+			}
+			m.presMu.Lock()
+			prev, hadPrev := m.userPresence[canon]
+			if !up.Online && up.LastSeen == 0 {
+				if hadPrev && prev.Online {
+					// Acaba de desconectarse mientras veiamos el chat
+					up.LastSeen = time.Now().Unix()
+				} else if hadPrev && prev.LastSeen > 0 {
+					up.LastSeen = prev.LastSeen
+				}
+			}
+			m.userPresence[canon] = up
+			m.presMu.Unlock()
+			m.emit("user_presence", up)
+		}
+
+	case *events.MarkChatAsRead:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" && evt.Action != nil {
+			if evt.Action.GetRead() {
+				_ = m.db.MarkAllChatIncomingRead(chatJID)
+				m.emit("chat_read", map[string]any{"chat_jid": chatJID})
+			} else {
+				_ = m.db.SetChatUnreadCount(chatJID, 1)
+			}
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.Pin:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" && evt.Action != nil {
+			v := evt.Action.GetPinned()
+			_ = m.db.SetChatFlags(chatJID, &v, nil, nil)
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.Archive:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" && evt.Action != nil {
+			v := evt.Action.GetArchived()
+			_ = m.db.SetChatFlags(chatJID, nil, &v, nil)
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.Mute:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" && evt.Action != nil {
+			v := evt.Action.GetMuted()
+			_ = m.db.SetChatFlags(chatJID, nil, nil, &v)
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.DeleteChat:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" {
+			_ = m.db.DeleteChat(chatJID)
+			m.emit("chats_updated", nil)
+		}
+
+	case *events.ClearChat:
+		chatJID := m.resolveCanonicalJID(context.Background(), evt.JID).String()
+		if chatJID != "" {
+			_ = m.db.ClearChatMessages(chatJID)
+			m.emit("chats_updated", nil)
+		}
 
 	case *events.ChatPresence:
 		chatJID := m.resolveCanonicalJID(context.Background(), evt.Chat).String()
 		senderCanon := m.resolveCanonicalJID(context.Background(), evt.Sender).String()
 		senderName := m.db.GetContactName(senderCanon)
+		stateStr := string(evt.State)
+		mediaStr := string(evt.Media)
+
+		m.presMu.Lock()
+		if prevTimer, ok := m.typingTimers[chatJID]; ok && prevTimer != nil {
+			prevTimer.Stop()
+			delete(m.typingTimers, chatJID)
+		}
+		if evt.State == types.ChatPresenceComposing {
+			jidCopy := chatJID
+			// Timeout de seguridad para que "escribiendo..." nunca quede congelado si WhatsApp omite paused
+			m.typingTimers[jidCopy] = time.AfterFunc(9*time.Second, func() {
+				m.clearChatTyping(jidCopy)
+			})
+			if !strings.HasSuffix(chatJID, "@g.us") && senderCanon != "" {
+				up := UserPresence{JID: senderCanon, Online: true, UpdatedAt: time.Now().Unix()}
+				m.userPresence[senderCanon] = up
+				m.presMu.Unlock()
+				m.emit("user_presence", up)
+				m.emit("presence", map[string]any{
+					"chat_jid":    chatJID,
+					"sender_name": senderName,
+					"state":       stateStr,
+					"media":       mediaStr,
+				})
+				return
+			}
+		}
+		m.presMu.Unlock()
+
 		m.emit("presence", map[string]any{
 			"chat_jid":    chatJID,
 			"sender_name": senderName,
-			"state":       string(evt.State),
-			"media":       string(evt.Media),
+			"state":       stateStr,
+			"media":       mediaStr,
 		})
 
 	case *events.Message:
-		m.processIncomingMessage(evt, true)
+		m.processIncomingMessage(evt, true, "")
 
 	case *events.HistorySync:
 		m.processHistorySync(evt)
@@ -580,15 +741,34 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 		}
 		_ = m.db.UpsertChat(chatJID.String(), convName, chatJID.Server == types.GroupServer)
 
+		// Sincroniza banderas y contador de no leidos desde el historial del telefono
+		pinned := conv.GetPinned() > 0
+		archived := conv.GetArchived()
+		muted := conv.GetMuteEndTime() > 0
+		_ = m.db.SetChatFlags(chatJID.String(), &pinned, &archived, &muted)
+		unread := int(conv.GetUnreadCount())
+		if unread == 0 && conv.GetMarkedAsUnread() {
+			unread = 1
+		}
+		_ = m.db.SetChatUnreadCount(chatJID.String(), unread)
+
 		for _, histMsg := range conv.GetMessages() {
 			if histMsg == nil || histMsg.GetMessage() == nil {
 				continue
 			}
-			parsed, err := cli.ParseWebMessage(chatJID, histMsg.GetMessage())
+			webMsg := histMsg.GetMessage()
+			parsed, err := cli.ParseWebMessage(chatJID, webMsg)
 			if err != nil || parsed == nil {
 				continue
 			}
-			m.processIncomingMessage(parsed, false)
+			histStatus := ""
+			switch webMsg.GetStatus() {
+			case waWeb.WebMessageInfo_READ, waWeb.WebMessageInfo_PLAYED:
+				histStatus = "read"
+			case waWeb.WebMessageInfo_DELIVERY_ACK:
+				histStatus = "delivered"
+			}
+			m.processIncomingMessage(parsed, false, histStatus)
 		}
 	}
 
@@ -598,7 +778,7 @@ func (m *Manager) processHistorySync(evt *events.HistorySync) {
 	m.emit("chats_updated", nil)
 }
 
-func (m *Manager) processIncomingMessage(evt *events.Message, live bool) {
+func (m *Manager) processIncomingMessage(evt *events.Message, live bool, statusOverride string) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
@@ -701,15 +881,28 @@ func (m *Manager) processIncomingMessage(evt *events.Message, live bool) {
 	if !ok {
 		return
 	}
+	if statusOverride != "" {
+		msg.Status = statusOverride
+	}
 
 	inserted, err := m.db.SaveMessage(msg, live)
 	if err != nil {
 		return
 	}
 
-	if live && inserted {
-		m.emit("message", msg)
-		m.emit("chats_updated", nil)
+	if live {
+		if !evt.Info.IsFromMe {
+			// Al llegar un mensaje nuevo, limpia de inmediato "escribiendo..."
+			m.clearChatTyping(chatJID.String())
+		} else {
+			// Si respondiste desde el telefono, ese chat ya fue leido
+			_ = m.db.MarkAllChatIncomingRead(chatJID.String())
+			m.emit("chat_read", map[string]any{"chat_jid": chatJID.String()})
+		}
+		if inserted {
+			m.emit("message", msg)
+			m.emit("chats_updated", nil)
+		}
 	}
 }
 
@@ -1091,6 +1284,7 @@ func (m *Manager) EnsureMediaDownloaded(ctx context.Context, chatJID, msgID stri
 	if err := os.WriteFile(localPath, data, 0o644); err != nil {
 		return "", "", "", err
 	}
+	m.cacheBytes.Add(int64(len(data)))
 	_ = m.db.SetMediaLocalPath(chatJID, msgID, localPath)
 	go m.enforceMediaCacheLimit()
 
@@ -1140,6 +1334,7 @@ func (m *Manager) enforceMediaCacheLimit() {
 			total -= f.size
 		}
 	}
+	m.cacheBytes.Store(total)
 }
 
 func (m *Manager) mediaFilePath(chatJID, msgID, ext string) string {
@@ -1536,7 +1731,9 @@ func (m *Manager) SendMedia(ctx context.Context, chatJIDStr string, data []byte,
 
 	ext := extForMime(mimeType, filename, msgType)
 	localPath := m.mediaFilePath(jid.ToNonAD().String(), resp.ID, ext)
-	_ = os.WriteFile(localPath, data, 0o644)
+	if os.WriteFile(localPath, data, 0o644) == nil {
+		m.cacheBytes.Add(int64(len(data)))
+	}
 	go m.enforceMediaCacheLimit()
 
 	var qSender, qBody string
@@ -1574,13 +1771,205 @@ func (m *Manager) SendMedia(ctx context.Context, chatJIDStr string, data []byte,
 	return rec, nil
 }
 
-func (m *Manager) MarkChatRead(ctx context.Context, chatJIDStr string) error {
-	_ = m.db.MarkChatRead(chatJIDStr)
+func (m *Manager) clearChatTyping(chatJID string) {
+	m.presMu.Lock()
+	if t, ok := m.typingTimers[chatJID]; ok && t != nil {
+		t.Stop()
+		delete(m.typingTimers, chatJID)
+	}
+	m.presMu.Unlock()
+	m.emit("presence", map[string]any{
+		"chat_jid": chatJID,
+		"state":    "paused",
+		"media":    "",
+	})
+}
+
+// SetWindowFocus actualiza nuestra presencia en WhatsApp segun si la ventana esta enfocada.
+// Al minimizar o perder foco enviamos PresenceUnavailable para que el celular siga recibiendo notificaciones.
+func (m *Manager) SetWindowFocus(ctx context.Context, focused bool) {
+	m.selfFocused.Store(focused)
 
 	m.mu.RLock()
 	cli := m.client
 	m.mu.RUnlock()
 	if cli == nil || !cli.IsConnected() {
+		return
+	}
+
+	m.presSendMu.Lock()
+	if focused {
+		wasAvail := m.lastSelfAvail.Load()
+		if !wasAvail {
+			if err := cli.SendPresence(ctx, types.PresenceAvailable); err == nil {
+				m.lastSelfAvail.Store(true)
+			}
+		}
+		m.presSendMu.Unlock()
+
+		m.presMu.RLock()
+		active := m.activeChatJID
+		m.presMu.RUnlock()
+		if active != "" {
+			if !wasAvail {
+				time.Sleep(150 * time.Millisecond)
+			}
+			go m.SubscribeChatPresence(context.Background(), active, true)
+		}
+	} else {
+		if m.lastSelfAvail.Load() {
+			if err := cli.SendPresence(ctx, types.PresenceUnavailable); err == nil {
+				m.lastSelfAvail.Store(false)
+			}
+		}
+		m.presSendMu.Unlock()
+	}
+}
+
+// IsWindowFocused indica si el usuario esta viendo activamente la ventana de WhatLITLLE.
+func (m *Manager) IsWindowFocused() bool {
+	return m.selfFocused.Load()
+}
+
+// SetActiveChat registra el chat abierto y se suscribe a su presencia ("en linea" / "ult. vez").
+func (m *Manager) SetActiveChat(ctx context.Context, chatJIDStr string) *UserPresence {
+	m.presMu.Lock()
+	changed := m.activeChatJID != chatJIDStr
+	m.activeChatJID = chatJIDStr
+	var cached *UserPresence
+	if up, ok := m.userPresence[chatJIDStr]; ok {
+		cp := up
+		cached = &cp
+	}
+	m.presMu.Unlock()
+
+	if chatJIDStr != "" && !strings.HasSuffix(chatJIDStr, "@g.us") {
+		go m.SubscribeChatPresence(context.Background(), chatJIDStr, changed)
+	}
+	return cached
+}
+
+// SubscribeChatPresence solicita a WhatsApp actualizaciones en tiempo real de estado en linea / ult. vez.
+// Serializa SendPresence(Available) antes de SubscribePresence y suscribe tanto PN como LID si existe.
+func (m *Manager) SubscribeChatPresence(ctx context.Context, chatJIDStr string, force bool) {
+	if chatJIDStr == "" || strings.HasSuffix(chatJIDStr, "@g.us") {
+		return
+	}
+	cli, jid, err := m.requireConnectedJID(chatJIDStr)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	m.presMu.Lock()
+	if !force {
+		if last, ok := m.subscribedAt[chatJIDStr]; ok && now.Sub(last) < 5*time.Second {
+			m.presMu.Unlock()
+			return
+		}
+	}
+	m.subscribedAt[chatJIDStr] = now
+	m.presMu.Unlock()
+
+	m.presSendMu.Lock()
+	defer m.presSendMu.Unlock()
+
+	// WhatsApp requiere estar Available antes de aceptar SubscribePresence
+	if m.selfFocused.Load() && !m.lastSelfAvail.Load() {
+		if err := cli.SendPresence(ctx, types.PresenceAvailable); err == nil {
+			m.lastSelfAvail.Store(true)
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+
+	_ = cli.SubscribePresence(ctx, jid)
+
+	// En WhatsApp Multi-Device 2025/2026 algunos contactos reportan presencia bajo @lid
+	if jid.Server == types.DefaultUserServer && cli.Store != nil && cli.Store.LIDs != nil {
+		if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+			_ = cli.SubscribePresence(ctx, lid.ToNonAD())
+		}
+	}
+}
+
+// DebugPresenceInfo expone estado de presencia y privacidad propia para diagnostico local.
+func (m *Manager) DebugPresenceInfo(ctx context.Context, chatJIDStr string) map[string]any {
+	info := map[string]any{
+		"self_focused":   m.selfFocused.Load(),
+		"self_available": m.lastSelfAvail.Load(),
+	}
+	if up, ok := m.GetUserPresence(chatJIDStr); ok {
+		info["cached_presence"] = up
+	}
+	cli, jid, err := m.requireConnectedJID(chatJIDStr)
+	if err == nil && cli != nil {
+		if settings, err := cli.TryFetchPrivacySettings(ctx, false); err == nil {
+			info["own_last_seen_privacy"] = string(settings.LastSeen)
+			info["own_online_privacy"] = string(settings.Online)
+		}
+		if cli.Store != nil && cli.Store.LIDs != nil && jid.Server == types.DefaultUserServer {
+			if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+				info["lid"] = lid.ToNonAD().String()
+			}
+		}
+	}
+	return info
+}
+
+func (m *Manager) GetUserPresence(chatJIDStr string) (UserPresence, bool) {
+	m.presMu.RLock()
+	defer m.presMu.RUnlock()
+	up, ok := m.userPresence[chatJIDStr]
+	return up, ok
+}
+
+// SetChatFlags guarda fijar/archivar/silenciar en SQLite y lo sincroniza con WhatsApp (telefono).
+func (m *Manager) SetChatFlags(ctx context.Context, chatJIDStr string, pinned, archived, muted *bool) error {
+	if err := m.db.SetChatFlags(chatJIDStr, pinned, archived, muted); err != nil {
+		return err
+	}
+	m.emit("chats_updated", nil)
+
+	cli, chatJID, err := m.requireConnectedJID(chatJIDStr)
+	if err != nil {
+		return nil // Sin conexion: queda guardado localmente
+	}
+
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if pinned != nil {
+			_ = cli.SendAppState(bgCtx, appstate.BuildPin(chatJID, *pinned))
+		}
+		if archived != nil {
+			var ts time.Time
+			var key *waCommon.MessageKey
+			if latest, err := m.db.GetLatestMessage(chatJIDStr); err == nil && latest != nil {
+				ts = time.Unix(latest.Timestamp, 0)
+				key = &waCommon.MessageKey{
+					RemoteJID: proto.String(chatJID.String()),
+					FromMe:    proto.Bool(latest.FromMe),
+					ID:        proto.String(latest.ID),
+				}
+			}
+			_ = cli.SendAppState(bgCtx, appstate.BuildArchive(chatJID, *archived, ts, key))
+		}
+		if muted != nil {
+			_ = cli.SendAppState(bgCtx, appstate.BuildMute(chatJID, *muted, 0))
+		}
+	}()
+	return nil
+}
+
+func (m *Manager) MarkChatRead(ctx context.Context, chatJIDStr string) error {
+	unreadMsgs, _ := m.db.GetUnreadIncomingMessages(chatJIDStr, 30)
+	_ = m.db.MarkAllChatIncomingRead(chatJIDStr)
+
+	m.mu.RLock()
+	cli := m.client
+	m.mu.RUnlock()
+	if cli == nil || !cli.IsConnected() {
+		m.emit("chat_read", map[string]any{"chat_jid": chatJIDStr})
+		m.emit("chats_updated", nil)
 		return nil
 	}
 
@@ -1589,23 +1978,23 @@ func (m *Manager) MarkChatRead(ctx context.Context, chatJIDStr string) error {
 		return nil
 	}
 
-	msgs, err := m.db.GetMessages(chatJIDStr, 0, 15)
-	if err != nil {
-		return nil
-	}
-	bySender := make(map[string][]types.MessageID)
-	for _, msg := range msgs {
-		if !msg.FromMe && msg.ID != "" && !msg.Deleted {
-			bySender[msg.SenderJID] = append(bySender[msg.SenderJID], msg.ID)
+	if len(unreadMsgs) > 0 {
+		bySender := make(map[string][]types.MessageID)
+		for _, msg := range unreadMsgs {
+			if !msg.FromMe && msg.ID != "" && !msg.Deleted {
+				bySender[msg.SenderJID] = append(bySender[msg.SenderJID], msg.ID)
+			}
+		}
+		for senderStr, ids := range bySender {
+			senderJID, err := types.ParseJID(senderStr)
+			if err != nil {
+				senderJID = chatJID
+			}
+			_ = cli.MarkRead(ctx, ids, time.Now(), chatJID, senderJID)
 		}
 	}
-	for senderStr, ids := range bySender {
-		senderJID, err := types.ParseJID(senderStr)
-		if err != nil {
-			senderJID = chatJID
-		}
-		_ = cli.MarkRead(ctx, ids, time.Now(), chatJID, senderJID)
-	}
+
+	m.emit("chat_read", map[string]any{"chat_jid": chatJIDStr})
 	m.emit("chats_updated", nil)
 	return nil
 }
@@ -1640,6 +2029,7 @@ func (m *Manager) ClearMediaCache() error {
 			}
 		}
 	}
+	m.cacheBytes.Store(0)
 	return m.db.ClearMediaPaths()
 }
 
@@ -1654,18 +2044,23 @@ func (m *Manager) clearAvatarDir() {
 	}
 }
 
-func (m *Manager) MediaCacheSizeBytes() int64 {
+func (m *Manager) recalcMediaCacheBytes() {
 	var total int64
 	entries, err := os.ReadDir(m.mediaDir)
 	if err != nil {
-		return 0
+		m.cacheBytes.Store(0)
+		return
 	}
 	for _, e := range entries {
 		if info, err := e.Info(); err == nil && !info.IsDir() {
 			total += info.Size()
 		}
 	}
-	return total
+	m.cacheBytes.Store(total)
+}
+
+func (m *Manager) MediaCacheSizeBytes() int64 {
+	return m.cacheBytes.Load()
 }
 
 func (m *Manager) requireConnectedJID(chatJIDStr string) (*whatsmeow.Client, types.JID, error) {
